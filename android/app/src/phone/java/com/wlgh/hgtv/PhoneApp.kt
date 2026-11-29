@@ -187,13 +187,9 @@ private fun PhoneHome(
         Box(Modifier.weight(1f)) {
             when (tab) {
                 0 -> HomeFeed(onVideo, onTopic, onTag)
-                1 -> VideoFeed("ai-duanju", onVideo)
-                2 -> VideoFeed("ai-manju", onVideo)
-                3 -> PagedVideoGrid(
-                    key = "original",
-                    load = { page -> Api.original(page) },
-                    onVideo = onVideo
-                )
+                1 -> PhoneCategoryPage("ai-duanju", onVideo)
+                2 -> PhoneCategoryPage("ai-manju", onVideo)
+                3 -> PhoneOriginalPage(onVideo)
                 4 -> RankFeed(onVideo)
                 5 -> TopicFeed(onTopic)
                 6 -> PostFeed(onPost)
@@ -497,6 +493,58 @@ private fun VideoFeed(tid: String, onVideo: (Video) -> Unit) {
                 ) {
                     PhoneChip("最新更新", sort == "latest") { sort = "latest" }
                     PhoneChip("当前热播", sort == "hot") { sort = "hot" }
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun PhoneCategoryPage(route: String, onVideo: (Video) -> Unit) {
+    var trend by remember { mutableIntStateOf(0) }
+    val labels = listOf("最近更新", "当前热播", "精选推荐")
+    PagedVideoGrid(
+        key = Triple(route, trend, "channel"),
+        load = { page ->
+            when (trend) {
+                0 -> Api.channel(route, "latest", page)
+                1 -> Api.channel(route, "hot", page)
+                else -> {
+                    val result = Api.channel(route, "hot", page)
+                    result.copy(items = result.items.sortedByDescending { it.score })
+                }
+            }
+        },
+        onVideo = onVideo,
+        header = {
+            Row(
+                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                labels.forEachIndexed { index, label ->
+                    PhoneChip(label, index == trend) { trend = index }
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun PhoneOriginalPage(onVideo: (Video) -> Unit) {
+    var tab by remember { mutableIntStateOf(0) }
+    val kinds = listOf("all", "duanju", "manju")
+    val labels = listOf("全部原创", "原创短剧", "原创漫剧")
+    PagedVideoGrid(
+        key = "original-${kinds[tab]}",
+        load = { page -> Api.originalChannel(kinds[tab], page) },
+        onVideo = onVideo,
+        header = {
+            Row(
+                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                labels.forEachIndexed { index, label ->
+                    PhoneChip(label, index == tab) { tab = index }
                 }
             }
         }

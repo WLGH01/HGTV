@@ -11,7 +11,7 @@ object Store {
     private const val PREFS = "hgtv_store"
     private const val KEY_FAVORITES = "favorites"
     private const val KEY_HISTORY = "history"
-    private const val KEY_UI_SCALE = "ui_scale_v2"
+    private const val KEY_UI_SCALE = "ui_scale_v3"
 
     data class Favorite(
         val id: String,
@@ -122,9 +122,9 @@ object Store {
         prefs(context).edit().remove(KEY_HISTORY).apply()
     }
 
-    fun uiScale(context: Context): Float = prefs(context).getFloat(KEY_UI_SCALE, 1f)
+    fun uiScale(context: Context): Float = prefs(context).getFloat(KEY_UI_SCALE, 1.2f)
 
     fun setUiScale(context: Context, scale: Float) {
-        prefs(context).edit().putFloat(KEY_UI_SCALE, scale.coerceIn(0.6f, 1.2f)).apply()
+        prefs(context).edit().putFloat(KEY_UI_SCALE, scale.coerceIn(0.6f, 1.5f)).apply()
     }
 }

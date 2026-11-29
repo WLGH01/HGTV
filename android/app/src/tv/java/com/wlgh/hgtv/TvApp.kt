@@ -60,6 +60,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -104,6 +105,8 @@ import com.wlgh.hgtv.ui.formatCount
 import com.wlgh.hgtv.ui.formatTime
 import com.wlgh.hgtv.ui.rememberExoPlayer
 import com.wlgh.hgtv.ui.speedLabel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 
 private sealed interface TvRoute {
@@ -216,47 +219,114 @@ private fun TvHome(
     var rankType by remember { mutableStateOf("hot") }
     var homeTrend by remember { mutableIntStateOf(0) }
     var catTrend by remember { mutableIntStateOf(0) }
+    var originalTab by remember { mutableIntStateOf(0) }
     var featured by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var latest by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var hot by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var original by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var ranks by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var homeLatest by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var homeHot by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var homeOriginal by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var duanjuLatest by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var duanjuHot by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var duanjuRec by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var manjuLatest by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var manjuHot by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var manjuRec by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var originalAll by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var originalDuanju by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var originalManju by remember { mutableStateOf<List<Video>>(emptyList()) }
+    var ranksByType by remember { mutableStateOf<Map<String, List<Video>>>(emptyMap()) }
     var topics by remember { mutableStateOf<List<Topic>>(emptyList()) }
     var tags by remember { mutableStateOf<List<Tag>>(emptyList()) }
     var history by remember { mutableStateOf<List<Store.History>>(emptyList()) }
     var favorites by remember { mutableStateOf<List<Store.Favorite>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    var homeLoaded by remember { mutableStateOf(false) }
+    var duanjuLoaded by remember { mutableStateOf(false) }
+    var manjuLoaded by remember { mutableStateOf(false) }
+    var originalLoaded by remember { mutableStateOf(false) }
+    var topicsLoaded by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     LaunchedEffect(nav, rankType) {
-        loading = true
         error = null
+        val needFetch = when (nav) {
+            0 -> !homeLoaded
+            1 -> !duanjuLoaded
+            2 -> !manjuLoaded
+            3 -> !originalLoaded
+            4 -> ranksByType[rankType] == null
+            5 -> !topicsLoaded
+            6 -> true
+            else -> false
+        }
+        if (!needFetch) {
+            loading = false
+            return@LaunchedEffect
+        }
+        loading = true
         runCatching {
             when (nav) {
-                0 -> {
-                    featured = Api.featured(20)
-                    latest = Api.category("ai-duanju", 1, 20, "latest").items
-                    original = Api.original(1, 20).items
-                    hot = Api.category("ai-duanju", 1, 20, "hot").items
+                0 -> coroutineScope {
+                    // 首页各分区并行拉取，避免串行等待
+                    val f = async { runCatching { Api.featured(20) }.getOrDefault(emptyList()) }
+                    val dl = async { runCatching { Api.category("ai-duanju", 1, 20, "latest").items }.getOrDefault(emptyList()) }
+                    val dh = async { runCatching { Api.category("ai-duanju", 1, 20, "hot").items }.getOrDefault(emptyList()) }
+                    val og = async { runCatching { Api.original(1, 20).items }.getOrDefault(emptyList()) }
+                    val tp = async { runCatching { Api.topics() }.getOrDefault(emptyList()) }
+                    val tg = async {
+                        runCatching { Api.tagCategories().flatMap { it.tags }.take(24) }
+                            .getOrDefault(emptyList())
+                    }
+                    featured = f.await()
+                    homeLatest = dl.await()
+                    homeHot = dh.await()
+                    homeOriginal = og.await()
+                    topics = tp.await()
+                    tags = tg.await()
+                    if (featured.isEmpty() && homeLatest.isEmpty() && homeOriginal.isEmpty()) {
+                        error = "首页内容加载失败，请检查网络后重试"
+                    } else {
+                        homeLoaded = true
+                    }
+                }
+                1 -> coroutineScope {
+                    val l = async { runCatching { Api.channel("ai-duanju", "latest", 1).items }.getOrDefault(emptyList()) }
+                    val h = async { runCatching { Api.channel("ai-duanju", "hot", 1).items }.getOrDefault(emptyList()) }
+                    duanjuLatest = l.await()
+                    duanjuHot = h.await()
+                    duanjuRec = pickFeatured(duanjuLatest, duanjuHot)
+                    duanjuLoaded = true
+                }
+                2 -> coroutineScope {
+                    val l = async { runCatching { Api.channel("ai-manju", "latest", 1).items }.getOrDefault(emptyList()) }
+                    val h = async { runCatching { Api.channel("ai-manju", "hot", 1).items }.getOrDefault(emptyList()) }
+                    manjuLatest = l.await()
+                    manjuHot = h.await()
+                    manjuRec = pickFeatured(manjuLatest, manjuHot)
+                    manjuLoaded = true
+                }
+                3 -> coroutineScope {
+                    val all = async { runCatching { Api.originalChannel("all", 1).items }.getOrDefault(emptyList()) }
+                    val duanju = async { runCatching { Api.originalChannel("duanju", 1).items }.getOrDefault(emptyList()) }
+                    val manju = async { runCatching { Api.originalChannel("manju", 1).items }.getOrDefault(emptyList()) }
+                    originalAll = all.await()
+                    originalDuanju = duanju.await()
+                    originalManju = manju.await()
+                    originalLoaded = true
+                }
+                4 -> {
+                    val list = Api.ranks(rankType, 1, 60).items
+                    ranksByType = ranksByType + (rankType to list)
+                }
+                5 -> {
                     topics = Api.topics()
-                    tags = Api.tagCategories().flatMap { it.tags }.take(24)
+                    topicsLoaded = true
                 }
-                1 -> {
-                    latest = Api.category("ai-duanju", 1, 40, "latest").items
-                    hot = Api.category("ai-duanju", 1, 40, "hot").items
-                }
-                2 -> {
-                    latest = Api.category("ai-manju", 1, 40, "latest").items
-                    hot = Api.category("ai-manju", 1, 40, "hot").items
-                }
-                3 -> original = Api.original(1, 60).items
-                4 -> ranks = Api.ranks(rankType, 1, 60).items
-                5 -> topics = Api.topics()
                 6 -> {
                     history = Store.history(context)
                     favorites = Store.favorites(context)
                 }
+                else -> Unit
             }
         }.onFailure { error = it.message }
         loading = false
@@ -285,12 +355,27 @@ private fun TvHome(
                     }
                     error != null -> Text("加载失败：$error", color = Danger, fontSize = 15.sp)
                     nav == 0 -> TvHomeFeed(
-                        featured, latest, hot, original, tags, topics, homeTrend,
+                        featured, homeLatest, homeHot, homeOriginal, tags, topics, homeTrend,
                         { homeTrend = it }, onVideo, onTopic, onTag
                     )
-                    nav == 1 || nav == 2 -> TvCategoryPage(latest, hot, catTrend, { catTrend = it }, onVideo)
-                    nav == 3 -> TvVideoGrid(original, onVideo)
-                    nav == 4 -> TvRankPage(rankType, ranks, { rankType = it }, onVideo)
+                    nav == 1 -> TvCategoryPage(duanjuLatest, duanjuHot, duanjuRec, catTrend, { catTrend = it }, onVideo)
+                    nav == 2 -> TvCategoryPage(manjuLatest, manjuHot, manjuRec, catTrend, { catTrend = it }, onVideo)
+                    nav == 3 -> Column(Modifier.fillMaxSize()) {
+                        TvTabRow(listOf("全部原创", "原创短剧", "原创漫剧"), originalTab) { originalTab = it }
+                        Spacer(Modifier.height(12.dp))
+                        val list = when (originalTab) {
+                            1 -> originalDuanju
+                            2 -> originalManju
+                            else -> originalAll
+                        }
+                        TvVideoGrid(list, onVideo, Modifier.weight(1f))
+                    }
+                    nav == 4 -> TvRankPage(
+                        rankType,
+                        ranksByType[rankType].orEmpty(),
+                        { rankType = it },
+                        onVideo
+                    )
                     nav == 5 -> TvTopics(topics, onTopic)
                     nav == 6 -> TvMine(history, favorites, onVideo)
                     else -> TvSettings(scale, onScaleChange)
@@ -298,6 +383,13 @@ private fun TvHome(
             }
         }
     }
+}
+
+/** 精选推荐：按评分挑高分剧，评分不足时退回热播列表。 */
+private fun pickFeatured(vararg lists: List<Video>): List<Video> {
+    val merged = lists.flatMap { it }.distinctBy { it.id }
+    val high = merged.filter { it.score >= 8.5 }.sortedByDescending { it.score }.take(30)
+    return if (high.size >= 8) high else merged
 }
 
 @Composable
@@ -350,14 +442,20 @@ private fun TvTabRow(labels: List<String>, selected: Int, onSelect: (Int) -> Uni
 private fun TvCategoryPage(
     latest: List<Video>,
     hot: List<Video>,
+    rec: List<Video>,
     trend: Int,
     onTrend: (Int) -> Unit,
     onVideo: (Video) -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
-        TvTabRow(listOf("最近上新", "热播"), trend, onTrend)
+        TvTabRow(listOf("最近更新", "当前热播", "精选推荐"), trend, onTrend)
         Spacer(Modifier.height(12.dp))
-        TvVideoGrid(if (trend == 0) latest else hot, onVideo, Modifier.weight(1f))
+        val list = when (trend) {
+            1 -> hot
+            2 -> rec
+            else -> latest
+        }
+        TvVideoGrid(list, onVideo, Modifier.weight(1f))
     }
 }
 
@@ -783,21 +881,27 @@ private fun TvMine(
 
 @Composable
 private fun TvSettings(scale: Float, onScaleChange: (Float) -> Unit) {
-    val options = listOf(0.6f, 0.7f, 0.8f, 0.9f, 1f, 1.1f, 1.2f)
+    val options = listOf(
+        0.6f, 0.7f, 0.8f, 0.9f, 1f,
+        1.1f, 1.2f, 1.3f, 1.4f, 1.5f
+    )
     Column(Modifier.fillMaxSize()) {
         Text("界面比例", fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        Text("调整整个 TV 界面的字号和控件大小，设置会保存在本机。", color = Muted, fontSize = 13.sp)
+        Text("调整整个 TV 界面的字号和控件大小，设置会保存在本机。默认 120%。", color = Muted, fontSize = 13.sp)
         Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            options.forEach { option ->
-                TvSmallButton(
-                    "${(option * 100).toInt()}%",
-                    selected = kotlin.math.abs(scale - option) < 0.01f
-                ) { onScaleChange(option) }
+        options.chunked(5).forEach { rowOptions ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                rowOptions.forEach { option ->
+                    TvSmallButton(
+                        "${(option * 100).toInt()}%",
+                        selected = kotlin.math.abs(scale - option) < 0.01f
+                    ) { onScaleChange(option) }
+                }
             }
+            Spacer(Modifier.height(8.dp))
         }
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(10.dp))
         Text("当前：${(scale * 100).toInt()}%", color = Amber, fontSize = 15.sp)
     }
 }
@@ -968,6 +1072,7 @@ private fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         showSpeed = false
         showEpisodes = false
         if (resume) player.play()
+        runCatching { rootFocus.requestFocus() }
     }
 
     BackHandler {
@@ -1009,11 +1114,20 @@ private fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         }
     }
     LaunchedEffect(menuVisible) {
-        delay(80)
+        withFrameNanos { }
         if (menuVisible) {
             runCatching { resumeFocus.requestFocus() }
         } else {
             runCatching { rootFocus.requestFocus() }
+        }
+    }
+    // 控制层收起时定时把焦点拉回根节点，避免遥控器确定键偶尔无效
+    LaunchedEffect(menuVisible) {
+        if (!menuVisible) {
+            while (true) {
+                delay(800)
+                runCatching { rootFocus.requestFocus() }
+            }
         }
     }
     LaunchedEffect(showSpeed) {
@@ -1050,6 +1164,8 @@ private fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                         seekBy(if (event.key == Key.DirectionLeft) -10_000 else 10_000)
                         true
                     }
+                    // 收起状态吞掉上下键，防止焦点被焦点搜索带走导致确定键失效
+                    !menuVisible && (event.key == Key.DirectionUp || event.key == Key.DirectionDown) -> true
                     !menuVisible && center -> {
                         openMenu()
                         true

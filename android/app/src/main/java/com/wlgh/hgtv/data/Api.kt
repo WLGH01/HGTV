@@ -40,34 +40,111 @@ object Api {
     private suspend fun getJson(path: String): JSONObject =
         JSONObject(getText(SITE + path))
 
+    /** 把 HTML 解析等 CPU 工作也放到 IO 线程，避免卡住界面。 */
+    private suspend fun <T> io(block: suspend () -> T): T = withContext(Dispatchers.IO) { block() }
+
     /** 首页精选推荐：站点 /recommend 页是服务端渲染，直接解析卡片。 */
     suspend fun featured(limit: Int = 20): List<Video> =
-        parseHtmlVideoCards(getText("$SITE/recommend")).take(limit)
+        io { parseHtmlVideoCards(getText("$SITE/recommend")).take(limit) }
 
     /** 黄果原创：官方列表接口支持 is_original=1。 */
     suspend fun original(page: Int, size: Int = 50): VideoPage =
         parsePage(getJson("/api/videos?page=$page&size=$size&is_original=1"))
 
+    /**
+     * 站点频道页（服务端渲染）的列表，顺序与网页看到的一致。
+     * route: ai-duanju / ai-manju；tab: latest / hot；每页 39 条。
+     */
+    suspend fun channel(route: String, tab: String, page: Int): VideoPage = io {
+        val url = when {
+            page <= 1 -> "$SITE/$route/"
+            tab == "hot" -> "$SITE/$route/hot/$page/"
+            else -> "$SITE/$route/$page/"
+        }
+        val html = getText(url)
+        val slice = if (tab == "latest" && page <= 1) {
+            templatePanel(html, "latest")
+        } else {
+            gridPanel(html, tab)
+        }
+        val items = parseHtmlVideoCards(slice)
+        val total = panelTotal(slice)
+        if (items.isEmpty()) {
+            // 页面结构变化时退回官方 JSON 接口，保证有内容
+            return@io parsePage(getJson("/api/videos/category/$route?page=$page&size=39&sort=$tab"))
+        }
+        VideoPage(items, page, if (total > 0) (total + 38) / 39 else page)
+    }
+
+    /** 黄果原创频道页：all / duanju / manju，顺序与网页一致。 */
+    suspend fun originalChannel(kind: String, page: Int): VideoPage = io {
+        val path = when (kind) {
+            "duanju" -> "original/duanju"
+            "manju" -> "original/manju"
+            else -> "original"
+        }
+        val panel = when (kind) {
+            "duanju" -> "short"
+            "manju" -> "comic"
+            else -> "drama"
+        }
+        val url = if (page <= 1) "$SITE/$path/" else "$SITE/$path/$page/"
+        val html = getText(url)
+        val slice = gridPanel(html, panel)
+        val items = parseHtmlVideoCards(slice)
+        val total = panelTotal(slice)
+        if (items.isEmpty()) {
+            return@io original(page, 39)
+        }
+        VideoPage(items, page, if (total > 0) (total + 38) / 39 else page)
+    }
+
+    /** 截取服务端渲染网格（data-channel-panel）内的卡片 HTML。 */
+    private fun gridPanel(html: String, panel: String): String {
+        val pattern = Regex("<div class=\"hg-card-grid[^\"]*\" data-channel-panel=\"" + panel + "\"[^>]*>")
+        val match = pattern.find(html) ?: return ""
+        val tail = html.substring(match.range.first)
+        val cut = listOf(
+            tail.indexOf("<div class=\"hg-channel-pager"),
+            tail.indexOf("<template data-panel-cards"),
+            tail.indexOf("<div class=\"hg-card-grid", 10)
+        ).filter { it > 0 }.minOrNull() ?: tail.length
+        return tail.substring(0, cut)
+    }
+
+    /** 截取 <template data-panel-cards="..."> 内的卡片 HTML。 */
+    private fun templatePanel(html: String, panel: String): String {
+        val marker = "<template data-panel-cards=\"$panel\">"
+        val start = html.indexOf(marker)
+        if (start < 0) return ""
+        val from = start + marker.length
+        val end = html.indexOf("</template>", from)
+        return if (end > from) html.substring(from, end) else ""
+    }
+
+    private fun panelTotal(slice: String): Int =
+        Regex("data-panel-total=\"(\\d+)\"").find(slice)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
     /** 标签筛选：站点只有 /tag/{slug}/ 页面，解析服务端渲染卡片。 */
-    suspend fun tagVideos(slug: String, page: Int, size: Int = 50): VideoPage {
+    suspend fun tagVideos(slug: String, page: Int, size: Int = 50): VideoPage = io {
         val url = if (page <= 1) "$SITE/tag/$slug/" else "$SITE/tag/$slug/page/$page/"
         val html = getText(url)
         val items = parseHtmlVideoCards(html).take(size)
         val pages = Regex("/tag/$slug/page/(\\d+)/").findAll(html)
             .mapNotNull { it.groupValues.getOrNull(1)?.toIntOrNull() }
             .maxOrNull() ?: 1
-        return VideoPage(items, page, pages)
+        VideoPage(items, page, pages)
     }
 
     /** 博客列表：/blog/ 与 /blog/page/N/ 服务端渲染。 */
-    suspend fun blog(page: Int, size: Int = 50): PostPage {
+    suspend fun blog(page: Int, size: Int = 50): PostPage = io {
         val url = if (page <= 1) "$SITE/blog/" else "$SITE/blog/page/$page/"
         val html = getText(url)
         val items = parseHtmlPosts(html).take(size)
         val pages = Regex("/blog/page/(\\d+)/").findAll(html)
             .mapNotNull { it.groupValues.getOrNull(1)?.toIntOrNull() }
             .maxOrNull() ?: 1
-        return PostPage(items, page, pages)
+        PostPage(items, page, pages)
     }
 
     /** 热门标签分类。 */
