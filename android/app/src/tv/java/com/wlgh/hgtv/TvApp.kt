@@ -1156,9 +1156,18 @@ private fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
             .focusable()
             .background(Color.Black)
             .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val center = event.key == Key.DirectionCenter || event.key == Key.Enter ||
                     event.key == Key.NumPadEnter || event.key == Key.Spacebar
+                if (event.type == KeyEventType.KeyUp) {
+                    // 用“抬起”事件打开面板：否则同一次按键的抬起会落在刚获得焦点的
+                    // “继续播放”按钮上，导致暂停后立刻恢复播放。
+                    if (!menuVisible && center) {
+                        openMenu()
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when {
                     !menuVisible && (event.key == Key.DirectionLeft || event.key == Key.DirectionRight) -> {
                         seekBy(if (event.key == Key.DirectionLeft) -10_000 else 10_000)
@@ -1166,10 +1175,6 @@ private fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                     }
                     // 收起状态吞掉上下键，防止焦点被焦点搜索带走导致确定键失效
                     !menuVisible && (event.key == Key.DirectionUp || event.key == Key.DirectionDown) -> true
-                    !menuVisible && center -> {
-                        openMenu()
-                        true
-                    }
                     else -> false
                 }
             }
