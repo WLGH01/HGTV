@@ -1,18 +1,14 @@
 package com.wlgh.hgtv
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
-import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,45 +17,48 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,41 +69,42 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
-import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
 import com.wlgh.hgtv.data.Api
-import com.wlgh.hgtv.data.Playback
+import com.wlgh.hgtv.data.Episode
 import com.wlgh.hgtv.data.Post
 import com.wlgh.hgtv.data.Store
+import com.wlgh.hgtv.data.Tag
 import com.wlgh.hgtv.data.Topic
 import com.wlgh.hgtv.data.Video
 import com.wlgh.hgtv.data.VideoPage
 import com.wlgh.hgtv.ui.Amber
+import com.wlgh.hgtv.ui.AmberSoft
+import com.wlgh.hgtv.ui.BackChevronIcon
 import com.wlgh.hgtv.ui.Bg
+import com.wlgh.hgtv.ui.BorderSubtle
 import com.wlgh.hgtv.ui.CoverImage
 import com.wlgh.hgtv.ui.Danger
 import com.wlgh.hgtv.ui.Muted
-import com.wlgh.hgtv.ui.SPEEDS
-import com.wlgh.hgtv.ui.VideoSurface
+import com.wlgh.hgtv.ui.Panel
+import com.wlgh.hgtv.ui.PanelElevated
+import com.wlgh.hgtv.ui.TextPrimary
 import com.wlgh.hgtv.ui.formatCount
 import com.wlgh.hgtv.ui.formatTime
-import com.wlgh.hgtv.ui.rememberExoPlayer
-import com.wlgh.hgtv.ui.speedLabel
 import com.wlgh.hgtv.ui.stripHtml
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 private sealed interface PhoneRoute {
     data object Home : PhoneRoute
+    data class Search(val initialQuery: String = "") : PhoneRoute
     data class Detail(val id: String, val title: String, val startEp: Int? = null) : PhoneRoute
     data class Player(val video: Video, val ep: Int) : PhoneRoute
     data class Post(val id: String) : PhoneRoute
@@ -112,89 +112,192 @@ private sealed interface PhoneRoute {
     data class Tag(val slug: String, val title: String) : PhoneRoute
 }
 
+private data class PhoneNavItem(val label: String, val icon: ImageVector)
+
+private val PHONE_NAV = listOf(
+    PhoneNavItem("首页", Icons.Filled.Home),
+    PhoneNavItem("片库", Icons.Filled.PlayArrow),
+    PhoneNavItem("排行", Icons.Filled.Star),
+    PhoneNavItem("发现", Icons.Filled.List),
+    PhoneNavItem("我的", Icons.Filled.Person)
+)
+
 @Composable
 fun AppRoot() {
-    var route by remember { mutableStateOf<PhoneRoute>(PhoneRoute.Home) }
-    when (val current = route) {
+    val backStack = remember { mutableStateListOf<PhoneRoute>(PhoneRoute.Home) }
+    var homeTab by remember { mutableIntStateOf(0) }
+
+    fun push(route: PhoneRoute) {
+        backStack.add(route)
+    }
+
+    fun pop() {
+        if (backStack.size > 1) {
+            backStack.removeAt(backStack.lastIndex)
+        }
+    }
+
+    when (val current = backStack.last()) {
         PhoneRoute.Home -> PhoneHome(
-            onVideo = { route = PhoneRoute.Detail(it.id, it.title) },
-            onPost = { route = PhoneRoute.Post(it) },
-            onTopic = { slug, title -> route = PhoneRoute.Topic(slug, title) },
-            onTag = { slug, title -> route = PhoneRoute.Tag(slug, title) },
-            onHistory = { id, title, ep -> route = PhoneRoute.Detail(id, title, ep) }
+            selectedTab = homeTab,
+            onSelectTab = { homeTab = it },
+            onSearch = { push(PhoneRoute.Search()) },
+            onVideo = { push(PhoneRoute.Detail(it.id, it.title)) },
+            onPost = { push(PhoneRoute.Post(it)) },
+            onTopic = { slug, title -> push(PhoneRoute.Topic(slug, title)) },
+            onTag = { slug, title -> push(PhoneRoute.Tag(slug, title)) },
+            onHistory = { id, title, ep -> push(PhoneRoute.Detail(id, title, ep)) }
+        )
+        is PhoneRoute.Search -> PhoneSearch(
+            initialQuery = current.initialQuery,
+            onBack = ::pop,
+            onVideo = { push(PhoneRoute.Detail(it.id, it.title)) },
+            onTag = { slug, title -> push(PhoneRoute.Tag(slug, title)) }
         )
         is PhoneRoute.Detail -> PhoneDetail(
             id = current.id,
             title = current.title,
             startEp = current.startEp,
-            onBack = { route = PhoneRoute.Home },
-            onPlay = { video, ep -> route = PhoneRoute.Player(video, ep) },
-            onOpen = { video -> route = PhoneRoute.Detail(video.id, video.title) }
+            onBack = ::pop,
+            onPlay = { video, ep -> push(PhoneRoute.Player(video, ep)) },
+            onOpen = { video -> push(PhoneRoute.Detail(video.id, video.title)) },
+            onTag = { keyword -> push(PhoneRoute.Search(keyword)) }
         )
         is PhoneRoute.Player -> PhonePlayer(
             video = current.video,
             initialEp = current.ep,
-            onBack = { route = PhoneRoute.Detail(current.video.id, current.video.title) }
+            onBack = ::pop
         )
         is PhoneRoute.Post -> PhonePost(
             id = current.id,
-            onBack = { route = PhoneRoute.Home }
+            onBack = ::pop
         )
         is PhoneRoute.Topic -> PhoneTopic(
             slug = current.slug,
             title = current.title,
-            onBack = { route = PhoneRoute.Home },
-            onVideo = { route = PhoneRoute.Detail(it.id, it.title) }
+            onBack = ::pop,
+            onVideo = { push(PhoneRoute.Detail(it.id, it.title)) }
         )
         is PhoneRoute.Tag -> PhoneTag(
             slug = current.slug,
             title = current.title,
-            onBack = { route = PhoneRoute.Home },
-            onVideo = { route = PhoneRoute.Detail(it.id, it.title) }
+            onBack = ::pop,
+            onVideo = { push(PhoneRoute.Detail(it.id, it.title)) }
         )
     }
 }
 
 @Composable
 private fun PhoneHome(
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit,
+    onSearch: () -> Unit,
     onVideo: (Video) -> Unit,
     onPost: (String) -> Unit,
     onTopic: (String, String) -> Unit,
     onTag: (String, String) -> Unit,
     onHistory: (String, String, Int) -> Unit
 ) {
-    var tab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("首页", "短剧", "漫剧", "原创", "排行榜", "专题", "吃瓜", "博客", "我的")
     Column(Modifier.fillMaxSize().background(Bg)) {
+        // 顶部品牌栏 + 搜索入口（适配 Android 15 状态栏安全区）
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            Modifier
+                .fillMaxWidth()
+                .background(Bg)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("黄果解析", color = Amber, fontSize = 22.sp, fontWeight = FontWeight.Black)
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Amber)
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text("HG", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Black)
+            }
             Spacer(Modifier.width(8.dp))
-            Text("原生版", color = Muted, fontSize = 12.sp)
-        }
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(tabs) { title ->
-                val index = tabs.indexOf(title)
-                PhoneChip(title, index == tab) { tab = index }
+            Text(
+                text = if (selectedTab == 0) "黄果解析" else PHONE_NAV[selectedTab].label,
+                color = TextPrimary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.weight(1f))
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(PanelElevated)
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(20.dp))
+                    .clickable(onClick = onSearch)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    Icons.Filled.Search,
+                    contentDescription = "搜索",
+                    tint = Muted,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text("搜索剧名", color = Muted, fontSize = 12.sp)
             }
         }
-        Spacer(Modifier.height(10.dp))
-        Box(Modifier.weight(1f)) {
-            when (tab) {
+
+        // 主内容区
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when (selectedTab) {
                 0 -> HomeFeed(onVideo, onTopic, onTag)
-                1 -> PhoneCategoryPage("ai-duanju", onVideo)
-                2 -> PhoneCategoryPage("ai-manju", onVideo)
-                3 -> PhoneOriginalPage(onVideo)
-                4 -> RankFeed(onVideo)
-                5 -> TopicFeed(onTopic)
-                6 -> PostFeed(onPost)
-                7 -> BlogFeed(onPost)
+                1 -> LibraryHub(onVideo, onTopic)
+                2 -> RankFeed(onVideo)
+                3 -> CommunityHub(onPost)
                 else -> MineFeed(onHistory)
+            }
+        }
+
+        // 底部导航栏（适配手势导航条安全区）
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(BorderSubtle))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(Panel)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceAround,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PHONE_NAV.forEachIndexed { index, item ->
+                val active = index == selectedTab
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelectTab(index) }
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (active) AmberSoft else Color.Transparent)
+                            .padding(horizontal = 14.dp, vertical = 3.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            item.icon,
+                            contentDescription = item.label,
+                            tint = if (active) Amber else Muted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        item.label,
+                        color = if (active) Amber else Muted,
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                    )
+                }
             }
         }
     }
@@ -204,13 +307,19 @@ private fun PhoneHome(
 private fun PhoneChip(text: String, selected: Boolean, onClick: () -> Unit) {
     Text(
         text = text,
-        color = if (selected) Color.Black else Color(0xFFCCCCCC),
-        fontSize = 14.sp,
+        color = if (selected) Color.Black else TextPrimary,
+        fontSize = 13.sp,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
         modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(if (selected) Amber else Color(0xFF1F1F1F))
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (selected) Amber else PanelElevated)
+            .border(
+                1.dp,
+                if (selected) Amber else BorderSubtle,
+                RoundedCornerShape(18.dp)
+            )
             .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = 14.dp, vertical = 7.dp)
     )
 }
 
@@ -225,19 +334,31 @@ private fun HomeFeed(
     var original by remember { mutableStateOf<List<Video>>(emptyList()) }
     var hot by remember { mutableStateOf<List<Video>>(emptyList()) }
     var topics by remember { mutableStateOf<List<Topic>>(emptyList()) }
-    var tags by remember { mutableStateOf<List<com.wlgh.hgtv.data.Tag>>(emptyList()) }
+    var tags by remember { mutableStateOf<List<Tag>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    var retryKey by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(Unit) {
-        featured = runCatching { Api.featured(20) }.getOrDefault(emptyList())
-        latest = runCatching { Api.category("ai-duanju", 1, 20, "latest").items }.getOrDefault(emptyList())
-        original = runCatching { Api.original(1, 20).items }.getOrDefault(emptyList())
-        hot = runCatching { Api.category("ai-duanju", 1, 20, "hot").items }.getOrDefault(emptyList())
-        topics = runCatching { Api.topics() }.getOrDefault(emptyList())
-        tags = runCatching { Api.tagCategories().flatMap { it.tags }.take(30) }.getOrDefault(emptyList())
+    // 并行拉取首页所有分区，显著降低首屏等待时间
+    LaunchedEffect(retryKey) {
+        loading = true
+        error = null
+        coroutineScope {
+            val f = async { runCatching { Api.featured(20) }.getOrDefault(emptyList()) }
+            val l = async { runCatching { Api.category("ai-duanju", 1, 20, "latest").items }.getOrDefault(emptyList()) }
+            val o = async { runCatching { Api.original(1, 20).items }.getOrDefault(emptyList()) }
+            val h = async { runCatching { Api.category("ai-duanju", 1, 20, "hot").items }.getOrDefault(emptyList()) }
+            val tp = async { runCatching { Api.topics() }.getOrDefault(emptyList()) }
+            val tg = async { runCatching { Api.tagCategories().flatMap { it.tags }.take(28) }.getOrDefault(emptyList()) }
+            featured = f.await()
+            latest = l.await()
+            original = o.await()
+            hot = h.await()
+            topics = tp.await()
+            tags = tg.await()
+        }
         if (featured.isEmpty() && latest.isEmpty() && original.isEmpty()) {
-            error = "首页内容加载失败，请检查网络后重试"
+            error = "首页内容加载失败，请检查网络连接"
         }
         loading = false
     }
@@ -249,13 +370,32 @@ private fun HomeFeed(
         return
     }
 
+    if (error != null && featured.isEmpty() && latest.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(error!!, color = Danger, fontSize = 14.sp)
+                Button(
+                    onClick = { retryKey += 1 },
+                    colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Color.Black)
+                ) {
+                    Text("重新加载", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        return
+    }
+
+    val spotlight = featured.firstOrNull() ?: hot.firstOrNull()
+
     LazyColumn(
-        contentPadding = PaddingValues(vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        error?.let { msg ->
-            item { Text(msg, color = Danger, modifier = Modifier.padding(horizontal = 16.dp)) }
+        if (spotlight != null) {
+            item {
+                SpotlightHeroCard(spotlight, onClick = { onVideo(spotlight) })
+            }
         }
         item { HomeVideoSection("精选推荐", featured, onVideo) }
         item { HomeVideoSection("最近上新", latest, onVideo) }
@@ -264,18 +404,13 @@ private fun HomeFeed(
         if (tags.isNotEmpty()) {
             item {
                 Column {
-                    Text(
-                        "热门标签",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                    )
+                    SectionHeader("热门标签")
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(tags) { tag ->
-                            PhoneChip(tag.name, false) { onTag(tag.slug, tag.name) }
+                            PhoneChip("# ${tag.name}", false) { onTag(tag.slug, tag.name) }
                         }
                     }
                 }
@@ -284,38 +419,154 @@ private fun HomeFeed(
         if (topics.isNotEmpty()) {
             item {
                 Column {
-                    Text(
-                        "专题推荐",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                    )
+                    SectionHeader("专题推荐")
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         items(topics) { topic ->
                             Column(
-                                Modifier.width(160.dp).clickable { onTopic(topic.slug, topic.title) }
+                                Modifier
+                                    .width(168.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Panel)
+                                    .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
+                                    .clickable { onTopic(topic.slug, topic.title) }
+                                    .padding(bottom = 8.dp)
                             ) {
                                 CoverImage(
                                     topic.cover,
-                                    Modifier.fillMaxWidth().height(100.dp).clip(RoundedCornerShape(10.dp))
+                                    Modifier.fillMaxWidth().height(98.dp)
                                 )
+                                Spacer(Modifier.height(6.dp))
                                 Text(
                                     topic.title,
+                                    color = TextPrimary,
                                     fontSize = 13.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp)
                                 )
-                                Text("${topic.count} 部", color = Muted, fontSize = 11.sp)
+                                Text(
+                                    "${topic.count} 部精选",
+                                    color = Muted,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(horizontal = 8.dp)
+                                )
                             }
                         }
                     }
                 }
             }
         }
-        item { Spacer(Modifier.height(8.dp)) }
+    }
+}
+
+@Composable
+private fun SpotlightHeroCard(video: Video, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .height(152.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Panel)
+            .border(1.dp, BorderSubtle, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            Modifier.fillMaxSize().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CoverImage(
+                video.cover,
+                Modifier
+                    .width(96.dp)
+                    .height(128.dp)
+                    .clip(RoundedCornerShape(10.dp))
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "今日推荐",
+                        color = Color.Black,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Amber)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                    if (video.score > 0) {
+                        Text(
+                            "★ %.1f".format(video.score),
+                            color = Amber,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    video.title,
+                    color = TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (video.remarks.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(video.remarks, color = Muted, fontSize = 12.sp, maxLines = 1)
+                }
+                Spacer(Modifier.weight(1f))
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(AmberSoft)
+                        .border(1.dp, Amber.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        tint = Amber,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("立即观看", color = Amber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .width(3.dp)
+                .height(15.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(Amber)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            title,
+            color = TextPrimary,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold
+        )
     }
 }
 
@@ -323,42 +574,491 @@ private fun HomeFeed(
 private fun HomeVideoSection(title: String, videos: List<Video>, onVideo: (Video) -> Unit) {
     if (videos.isEmpty()) return
     Column {
-        Text(
-            title,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-        )
+        SectionHeader(title)
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(videos) { video ->
-                Column(
-                    Modifier.width(116.dp).clickable { onVideo(video) }
-                ) {
-                    Box(Modifier.fillMaxWidth().height(155.dp).clip(RoundedCornerShape(10.dp))) {
-                        CoverImage(video.cover, Modifier.fillMaxSize())
-                        if (video.score > 0) {
-                            Text(
-                                "%.1f".format(video.score),
-                                color = Amber,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(6.dp)
-                                    .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
+                PosterCard(
+                    video = video,
+                    onClick = { onVideo(video) },
+                    modifier = Modifier.width(114.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryHub(
+    onVideo: (Video) -> Unit,
+    onTopic: (String, String) -> Unit
+) {
+    var channel by remember { mutableIntStateOf(0) }
+    val channels = listOf("短剧", "漫剧", "原创", "专题")
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            channels.forEachIndexed { idx, label ->
+                PhoneChip(label, idx == channel) { channel = idx }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when (channel) {
+                0 -> PhoneCategoryPage("ai-duanju", onVideo)
+                1 -> PhoneCategoryPage("ai-manju", onVideo)
+                2 -> PhoneOriginalPage(onVideo)
+                else -> TopicFeed(onTopic)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommunityHub(onPost: (String) -> Unit) {
+    var tab by remember { mutableIntStateOf(0) }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            PhoneChip("吃瓜", tab == 0) { tab = 0 }
+            PhoneChip("博客", tab == 1) { tab = 1 }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (tab == 0) PostFeed(onPost) else BlogFeed(onPost)
+        }
+    }
+}
+
+@Composable
+private fun PhoneCategoryPage(route: String, onVideo: (Video) -> Unit) {
+    var trend by remember { mutableIntStateOf(0) }
+    val labels = listOf("最近更新", "当前热播", "精选推荐")
+    PagedVideoGrid(
+        key = Triple(route, trend, "channel"),
+        load = { page ->
+            when (trend) {
+                0 -> Api.channel(route, "latest", page)
+                1 -> Api.channel(route, "hot", page)
+                else -> {
+                    val result = Api.channel(route, "hot", page)
+                    result.copy(items = result.items.sortedByDescending { it.score })
+                }
+            }
+        },
+        onVideo = onVideo,
+        header = {
+            Row(
+                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                labels.forEachIndexed { index, label ->
+                    SubFilterChip(label, index == trend) { trend = index }
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun PhoneOriginalPage(onVideo: (Video) -> Unit) {
+    var tab by remember { mutableIntStateOf(0) }
+    val kinds = listOf("all", "duanju", "manju")
+    val labels = listOf("全部原创", "原创短剧", "原创漫剧")
+    PagedVideoGrid(
+        key = "original-${kinds[tab]}",
+        load = { page -> Api.originalChannel(kinds[tab], page) },
+        onVideo = onVideo,
+        header = {
+            Row(
+                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                labels.forEachIndexed { index, label ->
+                    SubFilterChip(label, index == tab) { tab = index }
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun SubFilterChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    Text(
+        text = text,
+        color = if (selected) Amber else Muted,
+        fontSize = 12.sp,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) AmberSoft else Color.Transparent)
+            .border(
+                1.dp,
+                if (selected) Amber.copy(alpha = 0.5f) else BorderSubtle,
+                RoundedCornerShape(14.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 5.dp)
+    )
+}
+
+@Composable
+private fun RankFeed(onVideo: (Video) -> Unit) {
+    var type by remember { mutableStateOf("hot") }
+    val types = listOf("热播榜" to "hot", "推荐榜" to "recommend", "潜力榜" to "potential")
+    PagedVideoGrid(
+        key = "rank:$type",
+        load = { page -> Api.ranks(type, page) },
+        onVideo = onVideo,
+        showRankBadge = true,
+        header = {
+            Row(
+                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                types.forEach { (label, value) ->
+                    PhoneChip(label, value == type) { type = value }
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun PagedVideoGrid(
+    key: Any,
+    load: suspend (Int) -> VideoPage,
+    onVideo: (Video) -> Unit,
+    showRankBadge: Boolean = false,
+    header: @Composable () -> Unit = {}
+) {
+    val items = remember { mutableStateListOf<Video>() }
+    var page by remember { mutableIntStateOf(0) }
+    var pages by remember { mutableIntStateOf(1) }
+    var loading by remember { mutableStateOf(false) }
+    var started by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    suspend fun fetch(reset: Boolean) {
+        if (loading) return
+        loading = true
+        error = null
+        try {
+            val next = if (reset) 1 else page + 1
+            val result = load(next)
+            if (reset) items.clear()
+            val existingIds = items.map { it.id }.toHashSet()
+            items.addAll(result.items.filter { it.id !in existingIds })
+            page = result.page
+            pages = result.pages
+            started = true
+        } catch (e: Exception) {
+            error = e.message ?: "加载失败"
+        } finally {
+            loading = false
+        }
+    }
+
+    LaunchedEffect(key) {
+        page = 0
+        pages = 1
+        started = false
+        items.clear()
+        fetch(true)
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        header()
+        error?.let { msg ->
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(msg, color = Danger, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { scope.launch { fetch(items.isEmpty()) } }) {
+                    Text("重试", color = Amber)
+                }
+            }
+        }
+        if (!started && loading) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = Amber)
+            }
+            return
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 108.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxWidth().weight(1f)
+        ) {
+            gridItemsIndexed(items) { index, video ->
+                PosterCard(
+                    video = video,
+                    rank = if (showRankBadge) index + 1 else null,
+                    onClick = { onVideo(video) }
+                )
+            }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                if (started) {
+                    Box(
+                        Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (page < pages) {
+                            TextButton(
+                                onClick = { scope.launch { fetch(false) } },
+                                enabled = !loading
+                            ) {
+                                Text(
+                                    if (loading) "加载中…" else "加载更多",
+                                    color = Amber,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        } else if (items.isNotEmpty()) {
+                            Text("已显示全部 ${items.size} 部", color = Muted, fontSize = 12.sp)
+                        } else {
+                            Text("暂无内容", color = Muted, fontSize = 13.sp)
                         }
                     }
-                    Text(
-                        video.title,
-                        fontSize = 12.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PosterCard(
+    video: Video,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    rank: Int? = null
+) {
+    Column(modifier.clickable(onClick = onClick)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(3f / 4f)
+                .clip(RoundedCornerShape(11.dp))
+                .border(0.5.dp, BorderSubtle, RoundedCornerShape(11.dp))
+        ) {
+            CoverImage(video.cover, Modifier.fillMaxSize())
+            // 底部柔和渐变，保证角标在浅色封面上也清晰可读
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                        )
                     )
+            )
+            if (rank != null && rank <= 10) {
+                val badgeBg = when (rank) {
+                    1 -> Color(0xFFF5C518)
+                    2 -> Color(0xFFD1D5DB)
+                    3 -> Color(0xFFD97706)
+                    else -> Color.Black.copy(alpha = 0.72f)
+                }
+                val badgeFg = if (rank <= 3) Color.Black else Color.White
+                Text(
+                    "$rank",
+                    color = badgeFg,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Black,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(badgeBg)
+                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                )
+            }
+            if (video.score > 0) {
+                Text(
+                    "%.1f".format(video.score),
+                    color = Amber,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                )
+            }
+            val bottomTag = when {
+                video.episodeCount > 0 -> if (video.finished) "全${video.episodeCount}集" else "${video.episodeCount}集"
+                video.remarks.isNotBlank() -> video.remarks
+                else -> ""
+            }
+            if (bottomTag.isNotBlank()) {
+                Text(
+                    bottomTag,
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 7.dp, vertical = 5.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            video.title,
+            color = TextPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            lineHeight = 17.sp,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun TopicFeed(onTopic: (String, String) -> Unit) {
+    var topics by remember { mutableStateOf<List<Topic>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        runCatching { Api.topics() }
+            .onSuccess { topics = it }
+            .onFailure { error = it.message }
+        loading = false
+    }
+    Column(Modifier.fillMaxSize()) {
+        error?.let { Text(it, color = Danger, modifier = Modifier.padding(16.dp)) }
+        if (loading) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = Amber)
+            }
+            return
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            contentPadding = PaddingValues(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxWidth().weight(1f)
+        ) {
+            gridItemsIndexed(topics) { _, topic ->
+                Column(
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Panel)
+                        .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
+                        .clickable { onTopic(topic.slug, topic.title) }
+                        .padding(bottom = 10.dp)
+                ) {
+                    CoverImage(
+                        topic.cover,
+                        Modifier.fillMaxWidth().aspectRatio(16f / 10f)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        topic.title,
+                        color = TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    )
+                    Text(
+                        "${topic.count} 部作品",
+                        color = Muted,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PostFeed(onPost: (String) -> Unit) {
+    var posts by remember { mutableStateOf<List<Post>>(emptyList()) }
+    var page by remember { mutableIntStateOf(1) }
+    var pages by remember { mutableIntStateOf(1) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(page) {
+        loading = true
+        error = null
+        runCatching { Api.posts(page) }
+            .onSuccess { result ->
+                posts = if (page == 1) result.items else posts + result.items
+                pages = result.pages
+            }
+            .onFailure { error = it.message }
+        loading = false
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        error?.let { Text(it, color = Danger, modifier = Modifier.padding(16.dp)) }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            contentPadding = PaddingValues(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxWidth().weight(1f)
+        ) {
+            gridItemsIndexed(posts) { _, post ->
+                Column(
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Panel)
+                        .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
+                        .clickable { onPost(post.id) }
+                        .padding(bottom = 8.dp)
+                ) {
+                    CoverImage(
+                        post.cover,
+                        Modifier.fillMaxWidth().aspectRatio(16f / 10f)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        post.title,
+                        color = TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    )
+                    Text(
+                        post.created,
+                        color = Muted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                    if (page < pages) {
+                        TextButton(onClick = { page += 1 }, enabled = !loading) {
+                            Text(if (loading) "加载中…" else "加载更多", color = Amber)
+                        }
+                    } else if (posts.isNotEmpty()) {
+                        Text("已加载全部", color = Muted, fontSize = 12.sp)
+                    }
                 }
             }
         }
@@ -388,374 +1088,66 @@ private fun BlogFeed(onPost: (String) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         error?.let { Text(it, color = Danger, modifier = Modifier.padding(16.dp)) }
         LazyColumn(
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.fillMaxWidth().weight(1f)
         ) {
-            items(posts.size) { index ->
-                val post = posts[index]
-                Column(Modifier.clickable { onPost(post.id) }) {
+            items(posts) { post ->
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Panel)
+                        .border(1.dp, BorderSubtle, RoundedCornerShape(14.dp))
+                        .clickable { onPost(post.id) }
+                        .padding(bottom = 12.dp)
+                ) {
                     CoverImage(
                         post.cover,
-                        Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(12.dp))
+                        Modifier.fillMaxWidth().height(176.dp)
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(10.dp))
                     Text(
                         post.title,
-                        fontSize = 16.sp,
+                        color = TextPrimary,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp)
                     )
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         listOf(post.author, post.created).filter { it.isNotBlank() }.joinToString(" · "),
                         color = Muted,
-                        fontSize = 12.sp
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp)
                     )
                     if (post.content.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
                         Text(
                             post.content,
-                            color = Color(0xFFBDBDBD),
+                            color = Color(0xFFB5BCCB),
                             fontSize = 13.sp,
                             maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp)
                         )
                     }
                 }
             }
             item {
-                if (page < pages) {
-                    TextButton(
-                        onClick = { page += 1 },
-                        enabled = !loading,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(if (loading) "加载中…" else "加载更多")
-                    }
-                } else {
-                    Text("已加载全部", color = Muted, modifier = Modifier.padding(12.dp))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PhoneTag(
-    slug: String,
-    title: String,
-    onBack: () -> Unit,
-    onVideo: (Video) -> Unit
-) {
-    BackHandler(onBack = onBack)
-    Column(Modifier.fillMaxSize().background(Bg)) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TextButton(onClick = onBack) { Text("←", color = Color.White, fontSize = 20.sp) }
-            Text("# $title", fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-        }
-        PagedVideoGrid(
-            key = "tag:$slug",
-            load = { page -> Api.tagVideos(slug, page) },
-            onVideo = onVideo
-        )
-    }
-}
-
-@Composable
-private fun VideoFeed(tid: String, onVideo: (Video) -> Unit) {
-    var query by remember { mutableStateOf("") }
-    var keyword by remember { mutableStateOf("") }
-    var sort by remember { mutableStateOf("latest") }
-    PagedVideoGrid(
-        key = Triple(tid, keyword, sort),
-        load = { page ->
-            if (keyword.isBlank()) Api.category(tid, page, sort = sort) else Api.search(keyword, page)
-        },
-        onVideo = onVideo,
-        header = {
-            Column {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    singleLine = true,
-                    placeholder = { Text("搜索剧名") },
-                    trailingIcon = {
-                        TextButton(onClick = { keyword = query.trim() }) { Text("搜索") }
-                    }
-                )
-                Row(
-                    Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    PhoneChip("最新更新", sort == "latest") { sort = "latest" }
-                    PhoneChip("当前热播", sort == "hot") { sort = "hot" }
-                }
-            }
-        }
-    )
-}
-
-@Composable
-private fun PhoneCategoryPage(route: String, onVideo: (Video) -> Unit) {
-    var trend by remember { mutableIntStateOf(0) }
-    val labels = listOf("最近更新", "当前热播", "精选推荐")
-    PagedVideoGrid(
-        key = Triple(route, trend, "channel"),
-        load = { page ->
-            when (trend) {
-                0 -> Api.channel(route, "latest", page)
-                1 -> Api.channel(route, "hot", page)
-                else -> {
-                    val result = Api.channel(route, "hot", page)
-                    result.copy(items = result.items.sortedByDescending { it.score })
-                }
-            }
-        },
-        onVideo = onVideo,
-        header = {
-            Row(
-                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                labels.forEachIndexed { index, label ->
-                    PhoneChip(label, index == trend) { trend = index }
-                }
-            }
-        }
-    )
-}
-
-@Composable
-private fun PhoneOriginalPage(onVideo: (Video) -> Unit) {
-    var tab by remember { mutableIntStateOf(0) }
-    val kinds = listOf("all", "duanju", "manju")
-    val labels = listOf("全部原创", "原创短剧", "原创漫剧")
-    PagedVideoGrid(
-        key = "original-${kinds[tab]}",
-        load = { page -> Api.originalChannel(kinds[tab], page) },
-        onVideo = onVideo,
-        header = {
-            Row(
-                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                labels.forEachIndexed { index, label ->
-                    PhoneChip(label, index == tab) { tab = index }
-                }
-            }
-        }
-    )
-}
-
-@Composable
-private fun RankFeed(onVideo: (Video) -> Unit) {
-    var type by remember { mutableStateOf("hot") }
-    val types = listOf("热播" to "hot", "推荐" to "recommend", "潜力" to "potential")
-    PagedVideoGrid(
-        key = type,
-        load = { page -> Api.ranks(type, page) },
-        onVideo = onVideo,
-        header = {
-            Row(
-                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                types.forEach { (label, value) ->
-                    PhoneChip(label, value == type) { type = value }
-                }
-            }
-        }
-    )
-}
-
-@Composable
-private fun PagedVideoGrid(
-    key: Any,
-    load: suspend (Int) -> VideoPage,
-    onVideo: (Video) -> Unit,
-    header: @Composable () -> Unit = {}
-) {
-    val items = remember { mutableStateListOf<Video>() }
-    var page by remember { mutableIntStateOf(0) }
-    var pages by remember { mutableIntStateOf(1) }
-    var loading by remember { mutableStateOf(false) }
-    var started by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-
-    suspend fun fetch(reset: Boolean) {
-        loading = true
-        error = null
-        try {
-            val next = if (reset) 1 else page + 1
-            val result = load(next)
-            if (reset) items.clear()
-            items.addAll(result.items)
-            page = result.page
-            pages = result.pages
-            started = true
-        } catch (e: Exception) {
-            error = e.message ?: "加载失败"
-        } finally {
-            loading = false
-        }
-    }
-
-    LaunchedEffect(key) {
-        page = 0
-        pages = 1
-        started = false
-        items.clear()
-        fetch(true)
-    }
-
-    Column(Modifier.fillMaxSize()) {
-        header()
-        error?.let {
-            Text(it, color = Danger, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-        }
-        if (!started && loading) {
-            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Amber)
-            }
-        }
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.fillMaxWidth().weight(1f)
-        ) {
-            gridItems(items) { video -> VideoCard(video, onVideo) }
-            item {
-                if (started) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                     if (page < pages) {
-                        TextButton(
-                            onClick = { scope.launch { fetch(false) } },
-                            enabled = !loading,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(if (loading) "加载中…" else "加载更多")
+                        TextButton(onClick = { page += 1 }, enabled = !loading) {
+                            Text(if (loading) "加载中…" else "加载更多", color = Amber)
                         }
-                    } else {
-                        Text("已加载全部", color = Muted, modifier = Modifier.padding(12.dp))
+                    } else if (posts.isNotEmpty()) {
+                        Text("已加载全部", color = Muted, fontSize = 12.sp)
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun VideoCard(video: Video, onVideo: (Video) -> Unit) {
-    Column(Modifier.clickable { onVideo(video) }) {
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(3f / 4f).clip(RoundedCornerShape(12.dp))
-        ) {
-            CoverImage(video.cover, Modifier.fillMaxSize())
-            if (video.score > 0) {
-                Text(
-                    "%.1f".format(video.score),
-                    color = Amber,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp)
-                        .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
-            if (video.episodeCount > 0) {
-                Text(
-                    "${video.episodeCount} 集",
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(8.dp)
-                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            video.title,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(video.remarks, color = Muted, fontSize = 12.sp, maxLines = 1)
-    }
-}
-
-@Composable
-private fun TopicFeed(onTopic: (String, String) -> Unit) {
-    var topics by remember { mutableStateOf<List<Topic>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        runCatching { Api.topics() }
-            .onSuccess { topics = it }
-            .onFailure { error = it.message }
-        loading = false
-    }
-    Column(Modifier.fillMaxSize()) {
-        error?.let { Text(it, color = Danger, modifier = Modifier.padding(16.dp)) }
-        if (loading) {
-            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Amber)
-            }
-        }
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.fillMaxWidth().weight(1f)
-        ) {
-            gridItems(topics) { topic ->
-                Column(Modifier.clickable { onTopic(topic.slug, topic.title) }) {
-                    CoverImage(
-                        topic.cover,
-                        Modifier.fillMaxWidth().aspectRatio(16f / 10f).clip(RoundedCornerShape(12.dp))
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(topic.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
-                    Text("${topic.count} 部", color = Muted, fontSize = 12.sp)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PhoneTopic(
-    slug: String,
-    title: String,
-    onBack: () -> Unit,
-    onVideo: (Video) -> Unit
-) {
-    BackHandler(onBack = onBack)
-    Column(Modifier.fillMaxSize().background(Bg)) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TextButton(onClick = onBack) { Text("←", color = Color.White, fontSize = 20.sp) }
-            Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-        }
-        PagedVideoGrid(
-            key = "topic:$slug",
-            load = { page -> Api.topicVideos(slug, page) },
-            onVideo = onVideo
-        )
     }
 }
 
@@ -769,134 +1161,280 @@ private fun MineFeed(onHistory: (String, String, Int) -> Unit) {
         history = Store.history(context)
     }
     LaunchedEffect(Unit) { refresh() }
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("继续观看", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            if (history.isNotEmpty()) {
-                TextButton(onClick = {
-                    Store.clearHistory(context)
-                    refresh()
-                }) { Text("清空") }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("继续观看", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (history.isNotEmpty()) {
+                    TextButton(onClick = {
+                        Store.clearHistory(context)
+                        refresh()
+                    }) { Text("清空记录", color = Muted, fontSize = 12.sp) }
+                }
             }
-        }
-        if (history.isEmpty()) {
-            Text("还没有观看记录", color = Muted, modifier = Modifier.padding(vertical = 12.dp))
-        } else {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(history) { item ->
-                    Column(
-                        Modifier.width(130.dp).clickable { onHistory(item.id, item.title, item.ep) }
-                    ) {
-                        CoverImage(
-                            item.cover,
-                            Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(10.dp))
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(item.title, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text("第${item.ep}集", color = Amber, fontSize = 12.sp)
+            if (history.isEmpty()) {
+                Text("还没有观看记录", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+            } else {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(history) { item ->
+                        Column(
+                            Modifier
+                                .width(118.dp)
+                                .clickable { onHistory(item.id, item.title, item.ep) }
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(3f / 4f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(0.5.dp, BorderSubtle, RoundedCornerShape(10.dp))
+                            ) {
+                                CoverImage(item.cover, Modifier.fillMaxSize())
+                                Text(
+                                    if (item.positionMs > 5_000L) {
+                                        "第${item.ep}集 · ${formatTime(item.positionMs)}"
+                                    } else {
+                                        "第${item.ep}集"
+                                    },
+                                    color = Amber,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .fillMaxWidth()
+                                        .background(Color.Black.copy(alpha = 0.72f))
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                item.title,
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
         }
-        Spacer(Modifier.height(24.dp))
-        Text("我的收藏", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+
+        item {
+            Text(
+                "我的收藏 (${favorites.size})",
+                color = TextPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
         if (favorites.isEmpty()) {
-            Text("还没有收藏", color = Muted, modifier = Modifier.padding(vertical = 12.dp))
+            item {
+                Text("还没有收藏喜欢的剧集", color = Muted, fontSize = 13.sp)
+            }
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth().height(420.dp)
-            ) {
-                gridItems(favorites) { item ->
-                    Column(
-                        Modifier.clickable { onHistory(item.id, item.title, 1) }
-                    ) {
-                        CoverImage(
-                            item.cover,
-                            Modifier.fillMaxWidth().aspectRatio(3f / 4f).clip(RoundedCornerShape(10.dp))
-                        )
-                        Text(
-                            item.title,
-                            fontSize = 12.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
+            items(favorites.chunked(3)) { rowItems ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    rowItems.forEach { item ->
+                        Column(
+                            Modifier
+                                .weight(1f)
+                                .clickable { onHistory(item.id, item.title, 1) }
+                        ) {
+                            CoverImage(
+                                item.cover,
+                                Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(3f / 4f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(0.5.dp, BorderSubtle, RoundedCornerShape(10.dp))
+                            )
+                            Spacer(Modifier.height(5.dp))
+                            Text(
+                                item.title,
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
+                    repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
-        Spacer(Modifier.height(24.dp))
-        Text("收藏和记录仅保存在本机", color = Muted, fontSize = 12.sp)
+
+        item {
+            Text(
+                "收藏与播放进度仅保存在本机",
+                color = Muted,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PhoneSearch(
+    initialQuery: String = "",
+    onBack: () -> Unit,
+    onVideo: (Video) -> Unit,
+    onTag: (String, String) -> Unit
+) {
+    BackHandler(onBack = onBack)
+    var query by remember(initialQuery) { mutableStateOf(initialQuery) }
+    var submitted by remember(initialQuery) { mutableStateOf(initialQuery.trim()) }
+    var hotTags by remember { mutableStateOf<List<Tag>>(emptyList()) }
+
+    LaunchedEffect(Unit) {
+        hotTags = runCatching { Api.tagCategories().flatMap { it.tags }.take(18) }
+            .getOrDefault(emptyList())
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Bg)
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.navigationBars)
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                BackChevronIcon(tint = TextPrimary, size = 20.dp)
+            }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                placeholder = { Text("输入短剧/漫剧名称", color = Muted, fontSize = 14.sp) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = ""; submitted = "" }) {
+                            Icon(Icons.Filled.Close, contentDescription = "清除", tint = Muted, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { submitted = query.trim() }),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Amber,
+                    unfocusedBorderColor = BorderSubtle,
+                    focusedContainerColor = Panel,
+                    unfocusedContainerColor = Panel,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = { submitted = query.trim() }) {
+                Text("搜索", color = Amber, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        if (submitted.isBlank()) {
+            Column(Modifier.fillMaxSize().padding(16.dp)) {
+                if (hotTags.isNotEmpty()) {
+                    Text("热门标签", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(10.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        hotTags.forEach { tag ->
+                            PhoneChip(tag.name, false) { onTag(tag.slug, tag.name) }
+                        }
+                    }
+                }
+            }
+        } else {
+            PagedVideoGrid(
+                key = "search:$submitted",
+                load = { page -> Api.search(submitted, page) },
+                onVideo = onVideo
+            )
+        }
     }
 }
 
 @Composable
-private fun PostFeed(onPost: (String) -> Unit) {
-    var posts by remember { mutableStateOf<List<Post>>(emptyList()) }
-    var page by remember { mutableIntStateOf(1) }
-    var pages by remember { mutableIntStateOf(1) }
-    var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(page) {
-        loading = true
-        error = null
-        runCatching { Api.posts(page) }
-            .onSuccess { result ->
-                posts = if (page == 1) result.items else posts + result.items
-                pages = result.pages
-            }
-            .onFailure { error = it.message }
-        loading = false
-    }
-
-    Column(Modifier.fillMaxSize()) {
-        error?.let { Text(it, color = Danger, modifier = Modifier.padding(16.dp)) }
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.fillMaxWidth().weight(1f)
-        ) {
-            gridItems(posts) { post ->
-                Column(Modifier.clickable { onPost(post.id) }) {
-                    CoverImage(
-                        post.cover,
-                        Modifier.fillMaxWidth().aspectRatio(16f / 10f).clip(RoundedCornerShape(12.dp))
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        post.title,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(post.created, color = Muted, fontSize = 11.sp, maxLines = 1)
-                }
-            }
-            item {
-                if (page < pages) {
-                    TextButton(
-                        onClick = { page += 1 },
-                        enabled = !loading,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(if (loading) "加载中…" else "加载更多")
-                    }
-                } else {
-                    Text("已加载全部", color = Muted, modifier = Modifier.padding(12.dp))
-                }
-            }
+private fun PhoneTopBar(title: String, onBack: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Bg)
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .padding(horizontal = 6.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onBack) {
+            BackChevronIcon(tint = TextPrimary, size = 20.dp)
         }
+        Text(
+            title,
+            color = TextPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(end = 12.dp)
+        )
     }
 }
 
+@Composable
+private fun PhoneTag(
+    slug: String,
+    title: String,
+    onBack: () -> Unit,
+    onVideo: (Video) -> Unit
+) {
+    BackHandler(onBack = onBack)
+    Column(Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.navigationBars)) {
+        PhoneTopBar("# $title", onBack)
+        PagedVideoGrid(
+            key = "tag:$slug",
+            load = { page -> Api.tagVideos(slug, page) },
+            onVideo = onVideo
+        )
+    }
+}
+
+@Composable
+private fun PhoneTopic(
+    slug: String,
+    title: String,
+    onBack: () -> Unit,
+    onVideo: (Video) -> Unit
+) {
+    BackHandler(onBack = onBack)
+    Column(Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.navigationBars)) {
+        PhoneTopBar(title, onBack)
+        PagedVideoGrid(
+            key = "topic:$slug",
+            load = { page -> Api.topicVideos(slug, page) },
+            onVideo = onVideo
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PhoneDetail(
     id: String,
@@ -904,18 +1442,27 @@ private fun PhoneDetail(
     startEp: Int?,
     onBack: () -> Unit,
     onPlay: (Video, Int) -> Unit,
-    onOpen: (Video) -> Unit
+    onOpen: (Video) -> Unit,
+    onTag: (String) -> Unit
 ) {
     val context = LocalContext.current
     var video by remember { mutableStateOf<Video?>(null) }
     var related by remember { mutableStateOf<List<Video>>(emptyList()) }
     var favorite by remember { mutableStateOf(Store.isFavorite(context, id)) }
+    var savedHistory by remember { mutableStateOf(Store.historyFor(context, id)) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var autoStarted by remember { mutableStateOf(false) }
+    var expandDesc by remember { mutableStateOf(false) }
+    var epReversed by remember { mutableStateOf(false) }
+    var selectedChunk by remember { mutableIntStateOf(0) }
     BackHandler(onBack = onBack)
 
     LaunchedEffect(id) {
+        loading = true
+        error = null
+        savedHistory = Store.historyFor(context, id)
+        favorite = Store.isFavorite(context, id)
         runCatching { Api.detail(id) }
             .onSuccess { video = it }
             .onFailure { error = it.message }
@@ -933,505 +1480,300 @@ private fun PhoneDetail(
     }
 
     Column(
-        Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState())
+        Modifier
+            .fillMaxSize()
+            .background(Bg)
+            .windowInsetsPadding(WindowInsets.navigationBars)
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TextButton(onClick = onBack) { Text("←", color = Color.White, fontSize = 20.sp) }
-            Text(
-                title,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-        }
+        PhoneTopBar(title, onBack)
+
         val v = video
         when {
-            loading -> Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
+            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = Amber)
             }
-            v == null -> Text(
-                "详情读取失败：${error ?: "未知错误"}",
-                color = Danger,
-                modifier = Modifier.padding(16.dp)
-            )
+            v == null -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text("详情读取失败：${error ?: "未知错误"}", color = Danger, fontSize = 14.sp)
+            }
             else -> {
-                Row(Modifier.padding(horizontal = 16.dp)) {
-                    CoverImage(
-                        v.cover,
-                        Modifier.width(124.dp).height(172.dp).clip(RoundedCornerShape(12.dp))
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(v.title, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(6.dp))
-                        Text(v.remarks, color = Amber, fontSize = 13.sp)
-                        Text(
-                            listOfNotNull(
-                                v.year.takeIf { it.isNotBlank() },
-                                v.author.takeIf { it.isNotBlank() },
-                                "${v.episodeCount} 集",
-                                if (v.finished) "已完结" else "连载中"
-                            ).joinToString(" · "),
-                            color = Muted,
-                            fontSize = 12.sp
-                        )
-                        if (v.hot > 0 || v.playCount > 0) {
-                            Text(
-                                "热度 ${formatCount(v.hot)} · 播放 ${formatCount(v.playCount)}",
-                                color = Muted,
-                                fontSize = 12.sp
+                val episodes = remember(v.episodes, v.episodeCount) {
+                    if (v.episodes.isNotEmpty()) v.episodes.sortedBy { it.num }
+                    else (1..v.episodeCount.coerceAtLeast(1)).map { Episode(it) }
+                }
+                val resumeEp = startEp ?: savedHistory?.ep
+                val primaryEp = resumeEp ?: episodes.firstOrNull()?.num ?: 1
+                val ordered = remember(episodes, epReversed) { if (epReversed) episodes.reversed() else episodes }
+                val chunks = remember(ordered) { ordered.chunked(30) }
+                val safeChunk = selectedChunk.coerceIn(0, (chunks.size - 1).coerceAtLeast(0))
+                val visibleEpisodes = chunks.getOrElse(safeChunk) { ordered }
+
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                    // 头部信息卡片
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Panel, Bg)
+                                )
+                            )
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Row(Modifier.fillMaxWidth()) {
+                            CoverImage(
+                                v.cover,
+                                Modifier
+                                    .width(122.dp)
+                                    .height(168.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .border(1.dp, BorderSubtle, RoundedCornerShape(12.dp))
+                            )
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    v.title,
+                                    color = TextPrimary,
+                                    fontSize = 19.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 25.sp
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (v.score > 0) {
+                                        Text(
+                                            "★ %.1f".format(v.score),
+                                            color = Color.Black,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(Amber)
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    Text(
+                                        if (v.finished) "已完结 · ${episodes.size}集" else "连载中 · ${episodes.size}集",
+                                        color = Amber,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                val metaLine = listOfNotNull(
+                                    v.year.takeIf { it.isNotBlank() },
+                                    v.author.takeIf { it.isNotBlank() }
+                                ).joinToString(" · ")
+                                if (metaLine.isNotBlank()) {
+                                    Text(metaLine, color = Muted, fontSize = 12.sp)
+                                }
+                                if (v.hot > 0 || v.playCount > 0) {
+                                    Text(
+                                        "热度 ${formatCount(v.hot)} · 播放 ${formatCount(v.playCount)}",
+                                        color = Muted,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                if (v.tags.isNotEmpty()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        v.tags.take(5).forEach { tag ->
+                                            Text(
+                                                "#$tag",
+                                                color = Muted,
+                                                fontSize = 11.sp,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(PanelElevated)
+                                                    .clickable { onTag(tag) }
+                                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 播放与收藏主操作区
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = { onPlay(v, primaryEp) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Amber,
+                                contentColor = Color.Black
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).height(46.dp)
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(6.dp))
+                            val btnText = if (resumeEp != null) {
+                                val pos = savedHistory?.positionMs ?: 0L
+                                if (pos > 5_000L) "继续第${resumeEp}集 (${formatTime(pos)})" else "继续播放 第${resumeEp}集"
+                            } else {
+                                "立即播放 第${primaryEp}集"
+                            }
+                            Text(btnText, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Box(
+                            Modifier
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (favorite) AmberSoft else PanelElevated)
+                                .border(
+                                    1.dp,
+                                    if (favorite) Amber else BorderSubtle,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable { favorite = Store.toggleFavorite(context, v) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                contentDescription = "收藏",
+                                tint = if (favorite) Amber else TextPrimary,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
-                        Spacer(Modifier.height(6.dp))
-                        if (v.tags.isNotEmpty()) {
-                            Text(v.tags.joinToString(" / "), color = Muted, fontSize = 12.sp)
-                        }
                     }
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Button(
-                        onClick = { onPlay(v, startEp ?: v.episodes.firstOrNull()?.num ?: 1) },
-                        modifier = Modifier.weight(1f)
-                    ) { Text(if (startEp != null) "继续播放第${startEp}集" else "播放第 1 集") }
-                    IconButton(onClick = {
-                        favorite = Store.toggleFavorite(context, v)
-                    }) {
-                        Icon(
-                            if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                            contentDescription = "收藏",
-                            tint = if (favorite) Amber else Color.White
-                        )
-                    }
-                }
-                if (v.desc.isNotBlank()) {
-                    Text("简介", fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 16.dp))
-                    Text(
-                        v.desc,
-                        color = Color(0xFFCFCFCF),
-                        fontSize = 14.sp,
-                        lineHeight = 22.sp,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                    )
-                }
-                Text(
-                    "选集 · ${v.episodes.size} 集",
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-                Column(Modifier.padding(horizontal = 16.dp)) {
-                    v.episodes.chunked(5).forEach { row ->
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+
+                    // 简介（可折叠展开）
+                    if (v.desc.isNotBlank()) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Panel)
+                                .border(0.5.dp, BorderSubtle, RoundedCornerShape(12.dp))
+                                .clickable { expandDesc = !expandDesc }
+                                .padding(12.dp)
                         ) {
-                            row.forEach { episode ->
-                                OutlinedButton(
-                                    onClick = { onPlay(v, episode.num) },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("${episode.num}", fontSize = 13.sp)
-                                }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("简介", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                Text(if (expandDesc) "收起" else "展开", color = Amber, fontSize = 12.sp)
                             }
-                            repeat(5 - row.size) { Spacer(Modifier.weight(1f)) }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                v.desc,
+                                color = Color(0xFFC4CAD8),
+                                fontSize = 13.sp,
+                                lineHeight = 20.sp,
+                                maxLines = if (expandDesc) Int.MAX_VALUE else 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
-                }
-                if (related.isNotEmpty()) {
-                    Text(
-                        "猜你喜欢",
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                    )
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+
+                    // 分段选集区
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(related) { item ->
-                            Column(
-                                Modifier.width(120.dp).clickable { onOpen(item) }
-                            ) {
-                                CoverImage(
-                                    item.cover,
-                                    Modifier.fillMaxWidth().height(160.dp).clip(RoundedCornerShape(10.dp))
-                                )
-                                Text(item.title, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(24.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
-    val context = LocalContext.current
-    val player = rememberExoPlayer()
-    val activity = remember(context) { context.findActivity() }
-    var ep by remember { mutableIntStateOf(initialEp) }
-    var speed by remember { mutableFloatStateOf(1f) }
-    var tempSpeed by remember { mutableStateOf<Float?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var isBuffering by remember { mutableStateOf(false) }
-    var showSpeed by remember { mutableStateOf(false) }
-    var landscape by remember { mutableStateOf(false) }
-    var controlsVisible by remember { mutableStateOf(true) }
-    var interaction by remember { mutableIntStateOf(0) }
-    var position by remember { mutableLongStateOf(0L) }
-    var duration by remember { mutableLongStateOf(0L) }
-    var pressed by remember { mutableStateOf(false) }
-    var dragging by remember { mutableStateOf(false) }
-    var dragCurrent by remember { mutableStateOf(0L) }
-    BackHandler(onBack = onBack)
-
-    fun applyOrientation(land: Boolean) {
-        landscape = land
-        val a = activity ?: return
-        a.requestedOrientation = if (land) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        }
-        if (land) hideSystemBars(a) else showSystemBars(a)
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            activity?.let { showSystemBars(it) }
-        }
-    }
-
-    val poke: () -> Unit = {
-        controlsVisible = true
-        interaction += 1
-    }
-
-    LaunchedEffect(ep) {
-        loading = true
-        error = null
-        player.pause()
-        runCatching { Playback.resolve(video.id, ep) }
-            .onSuccess { info ->
-                player.setMediaItem(MediaItem.fromUri(info.url))
-                player.setPlaybackSpeed(speed)
-                player.prepare()
-                player.play()
-                Store.addHistory(context, video, ep)
-            }
-            .onFailure { error = it.message ?: "解析失败" }
-        loading = false
-        poke()
-    }
-
-    LaunchedEffect(speed, tempSpeed) {
-        player.setPlaybackSpeed(tempSpeed ?: speed)
-    }
-
-    DisposableEffect(player) {
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
-            }
-
-            override fun onPlaybackStateChanged(state: Int) {
-                isBuffering = state == Player.STATE_BUFFERING
-            }
-        }
-        player.addListener(listener)
-        onDispose { player.removeListener(listener) }
-    }
-
-    LaunchedEffect(player) {
-        while (true) {
-            position = player.currentPosition.coerceAtLeast(0L)
-            duration = player.duration.coerceAtLeast(0L)
-            delay(500)
-        }
-    }
-
-    LaunchedEffect(controlsVisible, interaction, isPlaying) {
-        if (controlsVisible && isPlaying) {
-            delay(3800)
-            controlsVisible = false
-        }
-    }
-    LaunchedEffect(isPlaying) {
-        if (!isPlaying) {
-            controlsVisible = true
-            interaction += 1
-        }
-    }
-    LaunchedEffect(pressed, dragging) {
-        if (pressed && !dragging) {
-            delay(380)
-            if (pressed && !dragging) tempSpeed = 2f
-        }
-    }
-
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        VideoSurface(player, showController = false, modifier = Modifier.fillMaxSize())
-
-        Box(
-            Modifier
-                .fillMaxSize()
-                .pointerInput(player) {
-                    detectTapGestures(
-                        onPress = {
-                            pressed = true
-                            tryAwaitRelease()
-                            pressed = false
-                            if (tempSpeed != null) tempSpeed = null
-                        },
-                        onTap = {
-                            controlsVisible = !controlsVisible
-                            interaction += 1
-                        }
-                    )
-                }
-                .pointerInput(player) {
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            dragging = true
-                            dragCurrent = player.currentPosition
-                            controlsVisible = true
-                            interaction += 1
-                            if (tempSpeed != null) tempSpeed = null
-                        },
-                        onHorizontalDrag = { change, amount ->
-                            change.consume()
-                            val dur = player.duration.coerceAtLeast(0L)
-                            dragCurrent = (dragCurrent + (amount / size.width * dur).toLong())
-                                .coerceIn(0L, dur)
-                        },
-                        onDragEnd = {
-                            player.seekTo(dragCurrent)
-                            position = dragCurrent
-                            dragging = false
-                            interaction += 1
-                        },
-                        onDragCancel = { dragging = false }
-                    )
-                }
-        )
-
-        if (controlsVisible) {
-            Row(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Black.copy(alpha = 0.75f), Color.Transparent)
-                        )
-                    )
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = onBack) { Text("←", color = Color.White, fontSize = 20.sp) }
-                Text(
-                    "${video.title} · 第${ep}集",
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    if (landscape) "竖屏" else "横屏",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color.Black.copy(alpha = 0.45f))
-                        .clickable {
-                            applyOrientation(!landscape)
-                            poke()
-                        }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                )
-            }
-
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.9f))
-                        )
-                    )
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(formatTime(if (dragging) dragCurrent else position), color = Color.White, fontSize = 12.sp)
-                    Slider(
-                        value = (if (dragging) dragCurrent else position).toFloat(),
-                        onValueChange = { value ->
-                            position = value.toLong()
-                            player.seekTo(position)
-                            interaction += 1
-                        },
-                        valueRange = 0f..(duration.coerceAtLeast(1L)).toFloat(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = Amber,
-                            activeTrackColor = Amber,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                        ),
-                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
-                    )
-                    Text(formatTime(duration), color = Color.White, fontSize = 12.sp)
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = { ep = (ep - 1).coerceAtLeast(1); poke() }, enabled = ep > 1) {
-                        Text("上一集", color = Color.White)
-                    }
-                    TextButton(onClick = { player.seekTo((player.currentPosition - 10_000).coerceAtLeast(0)); poke() }) {
-                        Text("-10s", color = Color.White)
-                    }
-                    Button(
-                        onClick = {
-                            if (isPlaying) player.pause() else player.play()
-                            poke()
-                        },
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(0.dp),
-                        modifier = Modifier.size(52.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Amber, contentColor = Color.Black)
-                    ) {
-                        Text(if (isPlaying) "❚❚" else "▶", fontSize = 18.sp)
-                    }
-                    TextButton(onClick = { player.seekTo(player.currentPosition + 10_000); poke() }) {
-                        Text("+10s", color = Color.White)
-                    }
-                    TextButton(
-                        onClick = {
-                            ep = (ep + 1).coerceAtMost(video.episodes.maxOfOrNull { it.num } ?: ep)
-                            poke()
-                        },
-                        enabled = ep < (video.episodes.maxOfOrNull { it.num } ?: ep)
-                    ) {
-                        Text("下一集", color = Color.White)
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Start
-                ) {
-                    Box {
                         Text(
-                            "倍速 ${speedLabel(speed)} ▾",
+                            "选集",
+                            color = TextPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("共 ${episodes.size} 集", color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Text(
+                            if (epReversed) "倒序" else "正序",
                             color = Amber,
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(Color(0xFF222222))
-                                .clickable {
-                                    poke()
-                                    showSpeed = true
-                                }
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AmberSoft)
+                                .clickable { epReversed = !epReversed; selectedChunk = 0 }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
                         )
-                        DropdownMenu(expanded = showSpeed, onDismissRequest = { showSpeed = false }) {
-                            SPEEDS.forEach { value ->
-                                DropdownMenuItem(
-                                    text = { Text(speedLabel(value)) },
-                                    onClick = {
-                                        speed = value
-                                        showSpeed = false
-                                        poke()
+                    }
+
+                    if (chunks.size > 1) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(chunks.indices.toList()) { idx ->
+                                val first = chunks[idx].first().num
+                                val last = chunks[idx].last().num
+                                SubFilterChip("$first-$last", idx == safeChunk) { selectedChunk = idx }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+
+                    Column(Modifier.padding(horizontal = 16.dp)) {
+                        visibleEpisodes.chunked(5).forEach { row ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                row.forEach { episode ->
+                                    val isLast = episode.num == resumeEp
+                                    Box(
+                                        Modifier
+                                            .weight(1f)
+                                            .height(40.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(if (isLast) AmberSoft else PanelElevated)
+                                            .border(
+                                                1.dp,
+                                                if (isLast) Amber else BorderSubtle,
+                                                RoundedCornerShape(9.dp)
+                                            )
+                                            .clickable { onPlay(v, episode.num) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            "${episode.num}",
+                                            color = if (isLast) Amber else TextPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (isLast) FontWeight.Bold else FontWeight.Medium
+                                        )
                                     }
+                                }
+                                repeat(5 - row.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+
+                    // 猜你喜欢
+                    if (related.isNotEmpty()) {
+                        Spacer(Modifier.height(14.dp))
+                        SectionHeader("猜你喜欢")
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(related) { item ->
+                                PosterCard(
+                                    video = item,
+                                    onClick = { onOpen(item) },
+                                    modifier = Modifier.width(114.dp)
                                 )
                             }
                         }
                     }
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        "长按屏幕可 2 倍速",
-                        color = Color.White.copy(alpha = 0.45f),
-                        fontSize = 11.sp
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        "共 ${video.episodes.size} 集",
-                        color = Color.White.copy(alpha = 0.55f),
-                        fontSize = 11.sp
-                    )
-                }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(video.episodes) { episode ->
-                        Text(
-                            "${episode.num}",
-                            color = if (episode.num == ep) Color.Black else Color.White,
-                            fontSize = 13.sp,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (episode.num == ep) Amber else Color(0xFF222222))
-                                .clickable {
-                                    ep = episode.num
-                                    poke()
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
+
+                    Spacer(Modifier.height(24.dp))
                 }
             }
-        }
-
-        if (tempSpeed != null) {
-            Text(
-                "2.0x 倍速中",
-                color = Color.White,
-                fontSize = 13.sp,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 56.dp)
-                    .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(20.dp))
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            )
-        }
-
-        if (dragging) {
-            Text(
-                "${formatTime(dragCurrent)} / ${formatTime(duration)}",
-                color = Color.White,
-                fontSize = 16.sp,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-            )
-        }
-
-        if (loading || isBuffering) {
-            CircularProgressIndicator(Modifier.align(Alignment.Center), color = Amber)
-        }
-        error?.let {
-            Text(
-                it,
-                color = Danger,
-                modifier = Modifier.align(Alignment.Center).padding(24.dp)
-            )
         }
     }
 }
@@ -1449,49 +1791,42 @@ private fun PhonePost(id: String, onBack: () -> Unit) {
         loading = false
     }
     Column(
-        Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(16.dp)
+        Modifier
+            .fillMaxSize()
+            .background(Bg)
+            .windowInsetsPadding(WindowInsets.navigationBars)
     ) {
-        TextButton(onClick = onBack) { Text("← 返回", color = Color.White) }
-        when {
-            loading -> CircularProgressIndicator(color = Amber, modifier = Modifier.padding(32.dp))
-            post == null -> Text("吃瓜详情读取失败：${error ?: "未知错误"}", color = Danger)
-            else -> {
-                val p = post!!
-                Text(p.title, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    listOf(p.author, p.created).filter { it.isNotBlank() }.joinToString(" · "),
-                    color = Muted,
-                    fontSize = 12.sp
-                )
-                Spacer(Modifier.height(12.dp))
-                CoverImage(
-                    p.cover,
-                    Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp))
-                )
-                Spacer(Modifier.height(16.dp))
-                Text(stripHtml(p.content), fontSize = 15.sp, lineHeight = 24.sp)
+        PhoneTopBar("详情", onBack)
+        Column(
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            when {
+                loading -> Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Amber)
+                }
+                post == null -> Text("内容读取失败：${error ?: "未知错误"}", color = Danger)
+                else -> {
+                    val p = post!!
+                    Text(p.title, color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold, lineHeight = 28.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        listOf(p.author, p.created).filter { it.isNotBlank() }.joinToString(" · "),
+                        color = Muted,
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    CoverImage(
+                        p.cover,
+                        Modifier.fillMaxWidth().height(210.dp).clip(RoundedCornerShape(14.dp))
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text(stripHtml(p.content), color = Color(0xFFD5DAE5), fontSize = 15.sp, lineHeight = 25.sp)
+                    Spacer(Modifier.height(24.dp))
+                }
             }
         }
     }
-}
-
-private fun Context.findActivity(): Activity? {
-    var ctx: Context? = this
-    while (ctx != null) {
-        if (ctx is Activity) return ctx
-        ctx = (ctx as? ContextWrapper)?.baseContext
-    }
-    return null
-}
-
-private fun hideSystemBars(activity: Activity) {
-    val controller = WindowInsetsControllerCompat(activity.window, activity.window.decorView)
-    controller.hide(WindowInsetsCompat.Type.systemBars())
-    controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-}
-
-private fun showSystemBars(activity: Activity) {
-    WindowInsetsControllerCompat(activity.window, activity.window.decorView)
-        .show(WindowInsetsCompat.Type.systemBars())
 }

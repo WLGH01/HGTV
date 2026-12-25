@@ -24,7 +24,8 @@ object Store {
         val title: String,
         val cover: String,
         val ep: Int,
-        val time: Long
+        val time: Long,
+        val positionMs: Long = 0L
     )
 
     private fun prefs(context: Context) =
@@ -85,13 +86,17 @@ object Store {
                     title = o.optString("title"),
                     cover = o.optString("cover"),
                     ep = o.optInt("ep", 1),
-                    time = o.optLong("time", 0L)
+                    time = o.optLong("time", 0L),
+                    positionMs = o.optLong("pos", 0L)
                 )
             }
         }.getOrDefault(emptyList())
     }
 
-    fun addHistory(context: Context, video: Video, ep: Int) {
+    fun historyFor(context: Context, id: String): History? =
+        history(context).firstOrNull { it.id == id }
+
+    fun addHistory(context: Context, video: Video, ep: Int, positionMs: Long = 0L) {
         val list = history(context).filter { it.id != video.id }.toMutableList()
         list.add(
             0,
@@ -100,10 +105,28 @@ object Store {
                 title = video.title,
                 cover = video.cover,
                 ep = ep,
-                time = System.currentTimeMillis()
+                time = System.currentTimeMillis(),
+                positionMs = positionMs.coerceAtLeast(0L)
             )
         )
-        while (list.size > 30) list.removeAt(list.lastIndex)
+        while (list.size > 40) list.removeAt(list.lastIndex)
+        saveHistory(context, list)
+    }
+
+    fun updateHistoryPosition(context: Context, id: String, ep: Int, positionMs: Long) {
+        val list = history(context).toMutableList()
+        val index = list.indexOfFirst { it.id == id }
+        if (index < 0) return
+        val item = list[index]
+        list[index] = item.copy(
+            ep = ep,
+            positionMs = positionMs.coerceAtLeast(0L),
+            time = System.currentTimeMillis()
+        )
+        saveHistory(context, list)
+    }
+
+    private fun saveHistory(context: Context, list: List<History>) {
         val array = JSONArray()
         list.forEach { item ->
             array.put(
@@ -113,6 +136,7 @@ object Store {
                     .put("cover", item.cover)
                     .put("ep", item.ep)
                     .put("time", item.time)
+                    .put("pos", item.positionMs)
             )
         }
         prefs(context).edit().putString(KEY_HISTORY, array.toString()).apply()

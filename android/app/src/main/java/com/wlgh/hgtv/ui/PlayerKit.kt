@@ -1,22 +1,49 @@
 package com.wlgh.hgtv.ui
 
+import android.view.LayoutInflater
+import androidx.annotation.OptIn
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import android.view.LayoutInflater
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.wlgh.hgtv.R
 import com.wlgh.hgtv.data.Api
 
-val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
+val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f)
+
+enum class VideoResizeMode(val label: String) {
+    FIT("适应"),
+    FILL("铺满")
+}
 
 fun speedLabel(speed: Float): String = when {
     speed == 1f -> "1.0x"
@@ -52,10 +79,12 @@ fun rememberExoPlayer(): ExoPlayer {
     return player
 }
 
+@OptIn(UnstableApi::class)
 @Composable
 fun VideoSurface(
     exoPlayer: ExoPlayer,
     showController: Boolean,
+    resizeMode: VideoResizeMode = VideoResizeMode.FIT,
     modifier: Modifier = Modifier
 ) {
     AndroidView(
@@ -63,11 +92,146 @@ fun VideoSurface(
             (LayoutInflater.from(context).inflate(R.layout.view_player, null) as PlayerView).apply {
                 player = exoPlayer
                 useController = showController
+                this.resizeMode = when (resizeMode) {
+                    VideoResizeMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    VideoResizeMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                }
                 setBackgroundColor(android.graphics.Color.BLACK)
             }
         },
+        update = { view ->
+            if (view.player !== exoPlayer) view.player = exoPlayer
+            view.useController = showController
+            val targetMode = when (resizeMode) {
+                VideoResizeMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                VideoResizeMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            }
+            if (view.resizeMode != targetMode) view.resizeMode = targetMode
+        },
         modifier = modifier
     )
+}
+
+/**
+ * 紧凑自定义进度条：避免 Material3 Slider 过高的垂直占位，支持缓冲条、拖拽预览与松手精准跳转。
+ */
+@Composable
+fun SlimSeekBar(
+    positionMs: Long,
+    bufferedMs: Long,
+    durationMs: Long,
+    onScrubbing: (Long) -> Unit,
+    onSeekFinished: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+    touchHeight: Dp = 26.dp,
+    trackHeight: Dp = 3.dp,
+    activeColor: Color = Amber
+) {
+    var dragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    val latestDuration by rememberUpdatedState(durationMs)
+    val latestOnScrubbing by rememberUpdatedState(onScrubbing)
+    val latestOnSeekFinished by rememberUpdatedState(onSeekFinished)
+
+    val safeDuration = durationMs.coerceAtLeast(1L)
+    val fraction = if (dragging) {
+        dragFraction
+    } else {
+        (positionMs.toFloat() / safeDuration).coerceIn(0f, 1f)
+    }
+    val bufferedFraction = (bufferedMs.toFloat() / safeDuration).coerceIn(0f, 1f)
+
+    Box(
+        modifier = modifier
+            .height(touchHeight)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val w = size.width.coerceAtLeast(1)
+                    val f = (offset.x / w).coerceIn(0f, 1f)
+                    val target = (f * latestDuration.coerceAtLeast(0L)).toLong()
+                    latestOnSeekFinished(target)
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        dragging = true
+                        val w = size.width.coerceAtLeast(1)
+                        dragFraction = (offset.x / w).coerceIn(0f, 1f)
+                        latestOnScrubbing((dragFraction * latestDuration.coerceAtLeast(0L)).toLong())
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val w = size.width.coerceAtLeast(1)
+                        dragFraction = (change.position.x / w).coerceIn(0f, 1f)
+                        latestOnScrubbing((dragFraction * latestDuration.coerceAtLeast(0L)).toLong())
+                    },
+                    onDragEnd = {
+                        val target = (dragFraction * latestDuration.coerceAtLeast(0L)).toLong()
+                        dragging = false
+                        latestOnSeekFinished(target)
+                    },
+                    onDragCancel = {
+                        dragging = false
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(touchHeight)
+        ) {
+            val cy = size.height / 2f
+            val h = if (dragging) (trackHeight + 1.5.dp).toPx() else trackHeight.toPx()
+            val radius = CornerRadius(h / 2f, h / 2f)
+            val thumbRadius = if (dragging) 7.dp.toPx() else 5.dp.toPx()
+            val startX = thumbRadius
+            val trackW = (size.width - thumbRadius * 2f).coerceAtLeast(1f)
+
+            // 底轨
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.22f),
+                topLeft = Offset(startX, cy - h / 2f),
+                size = Size(trackW, h),
+                cornerRadius = radius
+            )
+            // 缓冲轨
+            if (bufferedFraction > 0f) {
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.36f),
+                    topLeft = Offset(startX, cy - h / 2f),
+                    size = Size(trackW * bufferedFraction, h),
+                    cornerRadius = radius
+                )
+            }
+            // 进度轨
+            val activeW = trackW * fraction
+            if (activeW > 0f) {
+                drawRoundRect(
+                    color = activeColor,
+                    topLeft = Offset(startX, cy - h / 2f),
+                    size = Size(activeW, h),
+                    cornerRadius = radius
+                )
+            }
+            // 拖点光晕与圆点
+            val thumbX = startX + activeW
+            if (dragging) {
+                drawCircle(
+                    color = activeColor.copy(alpha = 0.28f),
+                    radius = thumbRadius * 1.8f,
+                    center = Offset(thumbX, cy)
+                )
+            }
+            drawCircle(
+                color = activeColor,
+                radius = thumbRadius,
+                center = Offset(thumbX, cy)
+            )
+        }
+    }
 }
 
 fun formatTime(ms: Long): String {
