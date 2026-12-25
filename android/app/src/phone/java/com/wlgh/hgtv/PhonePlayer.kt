@@ -528,27 +528,15 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                     gestureOverlay(Modifier.fillMaxSize())
 
                     // 仅在点击画面或暂停时于中心浮现轻量化播放键
-                    AnimatedVisibility(
+                    CenterPlayButton(
                         visible = (controlsVisible || !isPlaying) && !loading && !isBuffering && error == null && !dragging && sheet == PlayerSheet.NONE,
-                        enter = fadeIn(),
-                        exit = fadeOut(),
+                        isPlaying = isPlaying,
+                        onClick = {
+                            if (isPlaying) player.pause() else player.play()
+                            poke()
+                        },
                         modifier = Modifier.align(Alignment.Center)
-                    ) {
-                        Box(
-                            Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.52f))
-                                .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape)
-                                .clickable {
-                                    if (isPlaying) player.pause() else player.play()
-                                    poke()
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            PlayPauseIcon(isPlaying = isPlaying, tint = Color.White, size = 24.dp)
-                        }
-                    }
+                    )
 
                     // 顶部悬浮状态提示（2x 倍速 / 滑动预览 / 轻提示），绝不挡底部字幕
                     PlayerStatusBadges(
@@ -1075,6 +1063,33 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                     modifier = Modifier.align(Alignment.Center)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun CenterPlayButton(
+    visible: Boolean,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = modifier
+    ) {
+        Box(
+            Modifier
+                .size(56.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.52f))
+                .border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            PlayPauseIcon(isPlaying = isPlaying, tint = Color.White, size = 24.dp)
         }
     }
 }
