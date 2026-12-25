@@ -42,7 +42,8 @@ data class PostPage(val items: List<Post>, val page: Int, val pages: Int)
 
 data class PlayInfo(
     val url: String,
-    val proxy: String,
-    val source: String,
-    val declaredDuration: Int
+    val proxy: String = "",
+    val source: String = "",
+    val declaredDuration: Int = 0,
+    val headers: Map<String, String> = emptyMap()
 )

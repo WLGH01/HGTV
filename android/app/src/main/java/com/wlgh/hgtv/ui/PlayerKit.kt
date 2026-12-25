@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -77,6 +78,21 @@ fun rememberExoPlayer(): ExoPlayer {
         onDispose { player.release() }
     }
     return player
+}
+
+@OptIn(UnstableApi::class)
+fun ExoPlayer.setStream(url: String, extraHeaders: Map<String, String> = emptyMap()) {
+    val headers = buildMap {
+        put("Referer", Api.SITE + "/")
+        putAll(extraHeaders)
+    }
+    val dataSourceFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent(Api.UA)
+        .setDefaultRequestProperties(headers)
+        .setAllowCrossProtocolRedirects(true)
+    val mediaSource = DefaultMediaSourceFactory(dataSourceFactory)
+        .createMediaSource(MediaItem.fromUri(url))
+    setMediaSource(mediaSource)
 }
 
 @OptIn(UnstableApi::class)

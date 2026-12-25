@@ -103,6 +103,7 @@ import com.wlgh.hgtv.ui.VideoResizeMode
 import com.wlgh.hgtv.ui.VideoSurface
 import com.wlgh.hgtv.ui.formatTime
 import com.wlgh.hgtv.ui.rememberExoPlayer
+import com.wlgh.hgtv.ui.setStream
 import com.wlgh.hgtv.ui.speedLabel
 import kotlinx.coroutines.delay
 
@@ -249,7 +250,7 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         }
         runCatching { Playback.resolve(video.id, ep) }
             .onSuccess { info ->
-                player.setMediaItem(MediaItem.fromUri(info.url))
+                player.setStream(info.url, info.headers)
                 player.setPlaybackSpeed(speed)
                 player.prepare()
                 if (resumeMs > 0L) {
