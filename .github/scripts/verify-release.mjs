@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 
-const root = 'https://github.com/WLGH01/HGTV/releases/download/latest/'
+const tag = process.argv[2] || 'latest'
+const root = 'https://github.com/WLGH01/HGTV/releases/download/' + encodeURIComponent(tag) + '/'
 const expected = JSON.parse(readFileSync('out/updates.json', 'utf8'))
 
 async function verify(file, check) {
@@ -26,9 +27,8 @@ async function verify(file, check) {
 }
 
 await verify('updates.json', async response => assert.deepEqual(await response.json(), expected))
-for (const flavor of ['phone', 'tv']) {
-  const name = 'HGTV-' + flavor + '-debug.apk'
-  const asset = expected.assets[name]
+for (const [name, asset] of Object.entries(expected.assets)) {
+  assert.match(name, /^HGTV-(phone|tv)-(release|debug)\.apk$/)
   await verify(name, async response => {
     const bytes = new Uint8Array(await response.arrayBuffer())
     assert.equal(bytes.length, asset.size)

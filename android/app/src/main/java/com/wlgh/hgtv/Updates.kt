@@ -33,7 +33,7 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 private const val RELEASE = "https://github.com/WLGH01/HGTV/releases/download/latest/"
-private val apkName = "HGTV-${BuildConfig.FLAVOR}-debug.apk"
+private val apkName = "HGTV-${BuildConfig.FLAVOR}-release.apk"
 
 private data class Release(val code: Int, val name: String, val size: Long, val hash: String) {
     fun file(context: Context) = File(context.cacheDir, "updates/$code.apk")

@@ -58,14 +58,14 @@
 
 ## 构建
 
-需要 JDK 17 和 Android SDK 35：
+本地调试需要 JDK 17 和 Android SDK 35。
 
 ```bash
 cd android
 ./gradlew :app:assemblePhoneDebug :app:assembleTvDebug
 ```
 
-产物：
+本地调试包位于以下目录。
 
 ```
 android/app/build/outputs/apk/phone/debug/app-phone-debug.apk
@@ -74,12 +74,13 @@ android/app/build/outputs/apk/tv/debug/app-tv-debug.apk
 
 ## GitHub Actions
 
-向 `main` 推送 `android/` 下的改动会触发 [Android 构建](.github/workflows/android.yml)。工作流使用 JDK 17、Gradle 8.9 和 Node 22 构建手机与 TV 版，版本号为 1000 加运行序号。两份 APK 使用同一份项目签名，校验通过后再生成清单并上传 Actions 构建产物。
+向 `main` 推送 `android/` 下的改动会触发 [Android 构建](.github/workflows/android.yml)。工作流使用 JDK 17、Gradle 8.9 和 Node 22 运行 TV 分页、更新清单和网页测试，执行 `:app:assemblePhoneRelease` 和 `:app:assembleTvRelease`，版本号为 1000 加运行序号。两份 APK 使用同一份项目签名，校验通过后再生成清单并上传 Actions 构建产物。
 
-- 默认在首次运行成功后更新滚动发布 [latest](https://github.com/WLGH01/HGTV/releases/tag/latest)，并从公开地址回读 [更新清单](https://github.com/WLGH01/HGTV/releases/download/latest/updates.json)、[手机版](https://github.com/WLGH01/HGTV/releases/download/latest/HGTV-phone-debug.apk) 和 [TV 版](https://github.com/WLGH01/HGTV/releases/download/latest/HGTV-tv-debug.apk)，核对内容、大小及 SHA-256。
-- 只需测试包时，在推送的最后一条提交信息中加入 `[build-only]`。手动运行和重跑也仅生成构建产物。推送 `v*` 标签会发布到相应标签。
+- 默认在首次运行成功后更新滚动发布 [latest](https://github.com/WLGH01/HGTV/releases/tag/latest)，并从公开地址回读 [更新清单](https://github.com/WLGH01/HGTV/releases/download/latest/updates.json)、[手机版](https://github.com/WLGH01/HGTV/releases/download/latest/HGTV-phone-release.apk) 和 [TV 版](https://github.com/WLGH01/HGTV/releases/download/latest/HGTV-tv-release.apk)，核对内容、大小及 SHA-256。
+- 从 2.3.1 起，客户端使用 `-release.apk` 地址。滚动发布另提供同一份正式包的 `-debug.apk` 副本，用于兼容 2.3.0 写死的文件名。旧版安装包另存为 `HGTV-phone-2.3.0-build30.apk` 和 `HGTV-tv-2.3.0-build30.apk`。
+- 只需构建产物时，在推送的最后一条提交信息中加入 `[build-only]`。手动运行和重跑也仅生成构建产物。推送 `v*` 标签会发布到相应标签，已存在的版本发布保持不变。
 
-## 应用更新（2.3.0）
+## 应用更新
 
 - 手机进入「我的」，TV 进入「设置」。启动时自动查询，已确认当前版本与线上一致后 24 小时内跳过自动查询。手动检查随时可用。
 - 客户端直接读取 GitHub 固定标签 `latest` 下的 `updates.json`，按设备和版本号选择 APK。用户点击下载后可以离开设置页，进程被系统终止后需重新下载。安装前核对大小、SHA-256、包名、版本号与签名，由系统确认安装。
@@ -95,5 +96,5 @@ android/app/build/outputs/apk/tv/debug/app-tv-debug.apk
 
 ## 说明
 
-- APK 为 debug 构建，适合侧载；上架应用商店需要自行配置 release 签名。
+- 下载安装时请选择对应设备的 `-release.apk` 正式签名包。
 - 内容来自第三方公开站点，本项目仅作技术演示。请遵守当地法律法规与版权规则。

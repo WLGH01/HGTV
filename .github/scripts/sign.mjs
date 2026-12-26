@@ -1,7 +1,8 @@
 // Sign the final APKs before updates.mjs computes the public sizes and hashes.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { X509Certificate } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -22,13 +23,19 @@ try {
   writeFileSync(key, Buffer.from(process.env.HGTV_KEYSTORE_BASE64, 'base64'), { mode: 0o600 })
   delete process.env.HGTV_KEYSTORE_BASE64
   for (const flavor of ['phone', 'tv']) {
-    const apk = join('android/app/build/outputs/apk', flavor, 'debug', 'app-' + flavor + '-debug.apk')
+    const dir = join('android/app/build/outputs/apk', flavor, 'release')
+    const meta = JSON.parse(readFileSync(join(dir, 'output-metadata.json'), 'utf8'))
+    assert.equal(meta.variantName, flavor + 'Release')
+    assert.equal(meta.elements.length, 1)
+    const apk = join(dir, meta.elements[0].outputFile)
     execFileSync('java', ['-jar', signer, 'sign', '--ks', key, '--ks-key-alias', 'hgtv',
       '--ks-pass', 'env:HGTV_KEYSTORE_PASSWORD', '--key-pass', 'env:HGTV_KEYSTORE_PASSWORD',
       '--v4-signing-enabled', 'false', apk])
-    const report = execFileSync('java', ['-jar', signer, 'verify', '--print-certs', apk], { encoding: 'utf8' })
-    const digests = [...report.matchAll(/Signer #\d+ certificate SHA-256 digest: ([0-9a-f]+)/gi)]
-    assert.deepEqual(digests.map(match => match[1].toLowerCase()), [expectedSigner], 'Unexpected APK signer')
+    const report = execFileSync('java', ['-jar', signer, 'verify', '--print-certs-pem', apk], { encoding: 'utf8' })
+    // Human-readable signer labels vary between Android Build Tools versions.
+    const certificates = report.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? []
+    const digests = certificates.map(pem => new X509Certificate(pem).fingerprint256.replaceAll(':', '').toLowerCase())
+    assert.deepEqual(digests, [expectedSigner], 'Unexpected APK signer')
     console.log(flavor + ' signing certificate verified')
   }
 } finally {

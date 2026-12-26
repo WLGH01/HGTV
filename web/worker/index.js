@@ -611,7 +611,8 @@ async function updateInfo() {
   if (typeof versionName !== 'string' || !Number.isSafeInteger(versionCode) || versionCode <= 0)
     throw Error('版本信息无效');
   const packages = ['phone', 'tv'].map(device => {
-    const file = 'HGTV-' + device + '-debug.apk';
+    const base = 'HGTV-' + device;
+    const file = manifest.assets[base + '-release.apk'] ? base + '-release.apk' : base + '-debug.apk';
     const { size, sha256 } = manifest.assets[file];
     if (!Number.isSafeInteger(size) || size <= 0 || !/^[a-f0-9]{64}$/.test(sha256))
       throw Error('安装包信息无效');
@@ -666,7 +667,7 @@ function renderPackage({device,size,sha256,url}){
   card.className=device;
   const label=device==='tv'?'Android TV 版':'Android 手机版';
   add(card,'h2',label);
-  add(card,'p','HGTV-'+device+'-debug.apk'+(size?' · '+(size/1048576).toFixed(1)+' MB':''));
+  add(card,'p',url.split('/').pop()+(size?' · '+(size/1048576).toFixed(1)+' MB':''));
   const link=add(card,'a',sha256?'下载 APK':'下载现有 APK');
   link.href=url;
   link.setAttribute('aria-label','下载 '+label+' APK');
