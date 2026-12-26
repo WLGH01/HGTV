@@ -74,14 +74,10 @@ android/app/build/outputs/apk/tv/debug/app-tv-debug.apk
 
 ## GitHub Actions
 
-推送到 `main` 自动运行 `.github/workflows/android.yml`：
+向 `main` 推送 `android/` 下的改动会触发 [Android 构建](.github/workflows/android.yml)。工作流使用 JDK 17、Gradle 8.9 和 Node 22 构建手机与 TV 版，版本号为 1000 加运行序号。两份 APK 使用同一份项目签名，校验通过后再生成清单并上传 Actions 构建产物。
 
-1. JDK 17 + Gradle 8.9（Android SDK 使用 runner 预装）
-2. 构建 phone / tv 两个原生 APK
-3. 上传 Actions Artifact
-4. 更新滚动 Release `latest`，可直接下载：
-   - [HGTV-phone-debug.apk](https://github.com/WLGH01/HGTV/releases/latest/download/HGTV-phone-debug.apk)
-   - [HGTV-tv-debug.apk](https://github.com/WLGH01/HGTV/releases/latest/download/HGTV-tv-debug.apk)
+- 默认在首次运行成功后更新滚动发布 [latest](https://github.com/WLGH01/HGTV/releases/tag/latest)，并从公开地址回读 [更新清单](https://github.com/WLGH01/HGTV/releases/download/latest/updates.json)、[手机版](https://github.com/WLGH01/HGTV/releases/download/latest/HGTV-phone-debug.apk) 和 [TV 版](https://github.com/WLGH01/HGTV/releases/download/latest/HGTV-tv-debug.apk)，核对内容、大小及 SHA-256。
+- 只需测试包时，在推送的最后一条提交信息中加入 `[build-only]`。手动运行和重跑也仅生成构建产物。推送 `v*` 标签会发布到相应标签。
 
 ## 应用更新（2.3.0）
 
@@ -89,15 +85,15 @@ android/app/build/outputs/apk/tv/debug/app-tv-debug.apk
 - 客户端直接读取 GitHub 固定标签 `latest` 下的 `updates.json`，按设备和版本号选择 APK。用户点击下载后可以离开设置页，进程被系统终止后需重新下载。安装前核对大小、SHA-256、包名、版本号与签名，由系统确认安装。
 - Worker 部署后访问 `/admin/updates` 查看两个版本的下载信息，JSON 接口为 `/api/updates`。这是公开只读页面，不提供上传或修改发布的操作。缺少清单时页面提供现有发布包链接，客户端无法判定新版本。
 
-### 启用自动发布
+### 签名与首次迁移
 
-1. 准备项目专用的固定 Android debug 格式签名文件（别名 `androiddebugkey`，标准 debug 口令），将其 Base64 内容设为 GitHub Actions Secret `HGTV_DEBUG_KEYSTORE_BASE64`。妥善备份，禁止将签名文件提交到仓库。不同签名的旧安装无法直接覆盖，卸载会清除本地收藏和历史。
-2. 使用有工作流写权限的账号，将 [.github/scripts/android.yml.example](.github/scripts/android.yml.example) 替换到 `.github/workflows/android.yml`，连同源码合并到 main。现有工作流只发布 APK。新版工作流以 1000 加运行序号生成版本号，根据 Gradle 输出生成清单。只有 main 首次运行且配置固定签名时才更新滚动发布，重跑只生成构建产物。
-3. 在 `web/` 运行 `npx wrangler deploy` 部署 Worker。客户端更新独立于 Worker。首次发布后从 GitHub 手动安装对应的固定签名版，后续版本即可应用内更新。
+- 在 GitHub Actions 仓库密钥中配置 `HGTV_KEYSTORE_BASE64`（PKCS#12 文件的 Base64 内容，别名 `hgtv`）和 `HGTV_KEYSTORE_PASSWORD`（密钥库与私钥共用的口令）。妥善离线备份，切勿提交到仓库。若密钥缺失或证书指纹与 [签名脚本](.github/scripts/sign.mjs) 不符，构建会中止。
+- 临时签名版无法直接覆盖安装项目签名版。请在卸载旧版前保存重要的收藏和历史，卸载将清除本地数据。首次手动安装项目签名版后，后续同签名、版本号更高的构建可通过应用内检查更新安装。
+- 如需网页管理页，在 `web/` 运行 `npx wrangler deploy` 部署 Worker。客户端检查更新独立于 Worker。
 
 在仓库根目录运行 `node --test .github/scripts/updates.test.mjs .github/scripts/web.test.mjs`（Node 22）验证清单生成、Worker 接口、网页卡片跳转及筛选分页。
 
 ## 说明
 
-- APK 为 debug 签名，适合侧载；上架应用商店需要自行配置 release 签名。
+- APK 为 debug 构建，适合侧载；上架应用商店需要自行配置 release 签名。
 - 内容来自第三方公开站点，本项目仅作技术演示。请遵守当地法律法规与版权规则。
