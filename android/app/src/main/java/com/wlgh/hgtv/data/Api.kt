@@ -1,9 +1,13 @@
 package com.wlgh.hgtv.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -24,21 +28,31 @@ object Api {
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
 
-    private suspend fun getText(url: String): String = withContext(Dispatchers.IO) {
+    private suspend fun getText(url: String): String = suspendCancellableCoroutine { result ->
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", UA)
             .header("Accept", "text/html,application/json,text/plain,*/*")
             .header("Referer", SITE + "/")
             .build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            response.body?.string().orEmpty()
-        }
+        val call = client.newCall(request)
+        result.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = result.resumeWith(Result.failure(e))
+
+            override fun onResponse(call: Call, response: Response) {
+                result.resumeWith(runCatching {
+                    response.use {
+                        if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
+                        it.body?.string().orEmpty()
+                    }
+                })
+            }
+        })
     }
 
     private suspend fun getJson(path: String): JSONObject =
-        JSONObject(getText(SITE + path))
+        io { JSONObject(getText(SITE + path)) }
 
     /** 把 HTML 解析等 CPU 工作也放到 IO 线程，避免卡住界面。 */
     private suspend fun <T> io(block: suspend () -> T): T = withContext(Dispatchers.IO) { block() }
@@ -61,7 +75,16 @@ object Api {
             tab == "hot" -> "$SITE/$route/hot/$page/"
             else -> "$SITE/$route/$page/"
         }
-        val html = getText(url)
+        channelPage(route, tab, page, getText(url))
+    }
+
+    /** 短剧、漫剧的最近更新和当前热播都来自同一份频道首页。 */
+    suspend fun channelFirstPages(route: String): Pair<VideoPage, VideoPage> = io {
+        val html = getText("$SITE/$route/")
+        channelPage(route, "latest", 1, html) to channelPage(route, "hot", 1, html)
+    }
+
+    private suspend fun channelPage(route: String, tab: String, page: Int, html: String): VideoPage {
         val slice = if (tab == "latest" && page <= 1) {
             templatePanel(html, "latest")
         } else {
@@ -71,9 +94,9 @@ object Api {
         val total = panelTotal(slice)
         if (items.isEmpty()) {
             // 页面结构变化时退回官方 JSON 接口，保证有内容
-            return@io parsePage(getJson("/api/videos/category/$route?page=$page&size=39&sort=$tab"))
+            return parsePage(getJson("/api/videos/category/$route?page=$page&size=39&sort=$tab"))
         }
-        VideoPage(items, page, if (total > 0) (total + 38) / 39 else page)
+        return VideoPage(items, page, if (total > 0) (total + 38) / 39 else page)
     }
 
     /** 黄果原创频道页：all / duanju / manju，顺序与网页一致。 */
@@ -114,12 +137,12 @@ object Api {
 
     /** 截取 <template data-panel-cards="..."> 内的卡片 HTML。 */
     private fun templatePanel(html: String, panel: String): String {
-        val marker = "<template data-panel-cards=\"$panel\">"
+        val marker = "<template data-panel-cards=\"$panel\""
         val start = html.indexOf(marker)
         if (start < 0) return ""
-        val from = start + marker.length
-        val end = html.indexOf("</template>", from)
-        return if (end > from) html.substring(from, end) else ""
+        // 保留模板起始标签，页数有时来自标签上的 data-panel-total。
+        val end = html.indexOf("</template>", start + marker.length)
+        return if (end > start) html.substring(start, end) else ""
     }
 
     private fun panelTotal(slice: String): Int =
@@ -337,38 +360,47 @@ object Api {
         content = str(o, "content")
     )
 
+    private val cardStart = Regex("""data-track-item-id="(\d+)"""")
+    private val cardTitle = Regex("""hg-drama-card__title[^>]*>(.*?)</h3>""", RegexOption.DOT_MATCHES_ALL)
+    private val cardName = Regex("""data-track-item-name="([^"]+)"""")
+    private val cardCover = Regex("""data-src="([^"]+)"""")
+    private val cardSrc = Regex("""src="([^"]+)"""")
+    private val cardEpisode = Regex("""hg-drama-card__episode[^>]*>([^<]+)<""")
+    private val cardScore = Regex("""hg-drama-card__score[^>]*>([\d.]+)""")
+    private val cardTag = Regex("""class="hg-tag"[^>]*>([^<]+)<""")
+    private val episodeNumber = Regex("""(\d+)""")
+    private val titleMarkup = Regex("<[^>]+>")
+    private val titleSuffix = Regex("""[-–—|]\s*黄果短剧(吃瓜社区|社区)?\s*$""")
+    private val titleAuthor = Regex("""黄果吃瓜侠\s*[·•]\s*\d{4}-\d{2}-\d{2}\s*[·•]\s*\S*""")
+    private val titleSpace = Regex("""\s+""")
+
     private fun parseHtmlVideoCards(html: String): List<Video> {
-        val starts = Regex("""data-track-item-id="\d+"""").findAll(html)
-            .map { it.range.first }.toList()
+        val starts = cardStart.findAll(html).toList()
         val out = ArrayList<Video>(starts.size)
         for (index in starts.indices) {
-            val end = if (index + 1 < starts.size) starts[index + 1]
-            else minOf(html.length, starts[index] + 9000)
-            if (end <= starts[index]) continue
-            val block = html.substring(starts[index], end)
-            val id = Regex("""data-track-item-id="(\d+)"""").find(block)?.groupValues?.get(1)
-                ?: Regex("""/video/(\d+)/""").find(block)?.groupValues?.get(1)
-                ?: continue
+            val start = starts[index].range.first
+            val end = starts.getOrNull(index + 1)?.range?.first ?: minOf(html.length, start + 9000)
+            val block = html.substring(start, end)
+            val id = starts[index].groupValues[1]
             val title = cleanTitle(
-                Regex("""hg-drama-card__title[^>]*>(.*?)</h3>""", RegexOption.DOT_MATCHES_ALL)
-                    .find(block)?.groupValues?.get(1)
-                    ?: Regex("""data-track-item-name="([^"]+)"""").find(block)?.groupValues?.get(1)
+                cardTitle.find(block)?.groupValues?.get(1)
+                    ?: cardName.find(block)?.groupValues?.get(1)
                     ?: ""
             )
             if (title.isBlank()) continue
-            val cover = Regex("""data-src="([^"]+)"""").find(block)?.groupValues?.get(1)
-                ?: Regex("""src="([^"]+)"""").find(block)?.groupValues?.get(1) ?: ""
+            val cover = cardCover.find(block)?.groupValues?.get(1)
+                ?: cardSrc.find(block)?.groupValues?.get(1) ?: ""
             val episode = cleanTitle(
-                Regex("""hg-drama-card__episode[^>]*>([^<]+)<""").find(block)?.groupValues?.get(1) ?: ""
+                cardEpisode.find(block)?.groupValues?.get(1) ?: ""
             )
-            val score = Regex("""hg-drama-card__score[^>]*>([\d.]+)""").find(block)
+            val score = cardScore.find(block)
                 ?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
-            val tags = Regex("""class="hg-tag"[^>]*>([^<]+)<""").findAll(block)
+            val tags = cardTag.findAll(block)
                 .map { cleanTitle(it.groupValues[1]) }
                 .filter { it.isNotBlank() }
                 .take(3)
                 .toList()
-            val episodeCount = Regex("""(\d+)""").find(episode)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val episodeCount = episodeNumber.find(episode)?.groupValues?.get(1)?.toIntOrNull() ?: 0
             val finished = episode.contains("全") || episode.contains("完结")
             val remarks = listOf(episode, if (score > 0) "${score}分" else "")
                 .filter { it.isNotBlank() }
@@ -396,7 +428,7 @@ object Api {
             else minOf(html.length, starts[index] + 7000)
             if (end <= starts[index]) continue
             val block = html.substring(starts[index], end)
-            val id = Regex("""data-track-item-id="(\d+)"""").find(block)?.groupValues?.get(1)
+            val id = cardStart.find(block)?.groupValues?.get(1)
                 ?: Regex("""/archives/(\d+)/""").find(block)?.groupValues?.get(1)
                 ?: continue
             val title = cleanTitle(
@@ -404,7 +436,7 @@ object Api {
                     .find(block)?.groupValues?.get(1) ?: ""
             )
             if (title.isBlank()) continue
-            val cover = Regex("""data-src="([^"]+)"""").find(block)?.groupValues?.get(1) ?: ""
+            val cover = cardCover.find(block)?.groupValues?.get(1) ?: ""
             val author = cleanTitle(
                 Regex("""hg-cate-feed__author[^>]*>(.*?)</span>""", RegexOption.DOT_MATCHES_ALL)
                     .find(block)?.groupValues?.get(1) ?: ""
@@ -445,13 +477,13 @@ object Api {
     }
 
     private fun cleanTitle(raw: String): String {
-        var t = raw.replace(Regex("<[^>]+>"), " ")
+        var t = raw.replace(titleMarkup, " ")
         t = t.replace("&nbsp;", " ").replace("&amp;", "&").replace("&quot;", "\"")
         t = t.replace("全集在线观看", "")
-        t = t.replace(Regex("""[-–—|]\s*黄果短剧(吃瓜社区|社区)?\s*$"""), "")
-        t = t.replace(Regex("""黄果吃瓜侠\s*[·•]\s*\d{4}-\d{2}-\d{2}\s*[·•]\s*\S*"""), "")
+        t = t.replace(titleSuffix, "")
+        t = t.replace(titleAuthor, "")
         t = t.replace("吃瓜社区", "")
-        return t.replace(Regex("""\s+"""), " ").trim()
+        return t.replace(titleSpace, " ").trim()
     }
 
     private fun str(o: JSONObject, key: String): String {

@@ -4,6 +4,7 @@ package com.wlgh.hgtv
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
@@ -27,7 +28,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed as rowItemsIndexed
@@ -55,7 +59,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -86,6 +94,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wlgh.hgtv.data.Api
+import com.wlgh.hgtv.data.CoverLoader
+import com.wlgh.hgtv.data.VideoPage
 import com.wlgh.hgtv.data.Episode
 import com.wlgh.hgtv.data.Store
 import com.wlgh.hgtv.data.Tag
@@ -103,17 +113,103 @@ import com.wlgh.hgtv.ui.PanelElevated
 import com.wlgh.hgtv.ui.TextPrimary
 import com.wlgh.hgtv.ui.formatCount
 import com.wlgh.hgtv.ui.formatTime
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 private sealed interface TvRoute {
     data object Home : TvRoute
     data class Detail(val id: String, val title: String) : TvRoute
     data class Player(val video: Video, val ep: Int) : TvRoute
-    data class Topic(val slug: String, val title: String) : TvRoute
-    data class Tag(val slug: String, val title: String) : TvRoute
-    data class SearchList(val keyword: String) : TvRoute
+    class Listing(val title: String, val list: TvListState) : TvRoute
+}
+
+// 列表跟随导航栈保存，进详情再返回时复用数据、滚动位置和原卡片焦点。
+private class TvListState(request: suspend (Int) -> VideoPage) {
+    val pager = TvVideoPager(request)
+    val grid by lazy { LazyGridState() }
+    var returnTo: String? = null
+}
+
+private class TvChannel(route: String) {
+    private val firstPageLock = Mutex()
+    private var first: Pair<VideoPage, VideoPage>? = null
+
+    val tabs = List(3) { tab ->
+        TvListState { page ->
+            if (page == 1) {
+                val pages = firstPageLock.withLock {
+                    first ?: Api.channelFirstPages(route).also { first = it }
+                }
+                when (tab) {
+                    0 -> pages.first
+                    1 -> pages.second
+                    else -> VideoPage(pickFeatured(pages.first.items, pages.second.items), 1, 1)
+                }
+            } else {
+                Api.channel(route, if (tab == 0) "latest" else "hot", page)
+            }
+        }
+    }
+}
+
+private class TvBrowseState {
+    val short = TvChannel("ai-duanju")
+    val comic = TvChannel("ai-manju")
+    val originals = listOf("all", "duanju", "manju").map { kind ->
+        TvListState { page -> Api.originalChannel(kind, page) }
+    }
+    val ranks = listOf("hot", "recommend", "potential").associateWith { type ->
+        TvListState { page -> Api.ranks(type, page, 60) }
+    }
+    var rankType by mutableStateOf("hot")
+    var catTrend by mutableIntStateOf(0)
+    var originalTab by mutableIntStateOf(0)
+    var homeTrend by mutableIntStateOf(0)
+    var query by mutableStateOf("")
+    var search by mutableStateOf<TvListState?>(null)
+    var home by mutableStateOf<TvHomeData?>(null)
+    var topics by mutableStateOf<List<Topic>?>(null)
+}
+
+private data class TvHomeData(
+    val featured: List<Video>,
+    val latest: List<Video>,
+    val hot: List<Video>,
+    val original: List<Video>,
+    val tags: List<Tag>
+)
+
+private suspend fun <T> optionalList(request: suspend () -> List<T>): List<T> = try {
+    request()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    emptyList()
+}
+
+private suspend fun loadHome(knownTopics: List<Topic>?) = withContext(Dispatchers.IO) {
+    val featured = async { optionalList { Api.featured(20) } }
+    val latest = async { optionalList { Api.category("ai-duanju", 1, 20, "latest").items } }
+    val hot = async { optionalList { Api.category("ai-duanju", 1, 20, "hot").items } }
+    val original = async { optionalList { Api.original(1, 20).items } }
+    val topics = async { knownTopics ?: optionalList { Api.topics() } }
+    val tags = async { optionalList { Api.tagCategories().flatMap { it.tags }.take(24) } }
+    val feed = TvHomeData(featured.await(), latest.await(), hot.await(), original.await(), tags.await())
+    val sections = topics.await()
+    check(feed.featured.isNotEmpty() || feed.latest.isNotEmpty() || feed.hot.isNotEmpty() ||
+        feed.original.isNotEmpty() || feed.tags.isNotEmpty() || sections.isNotEmpty()) {
+        "首页内容加载失败，请检查网络后重试"
+    }
+    feed to sections
 }
 
 private data class TvNavItem(val label: String, val icon: ImageVector)
@@ -154,6 +250,7 @@ fun AppRoot() {
 @Composable
 private fun TvRoot(scale: Float, onScaleChange: (Float) -> Unit) {
     val backStack = remember { mutableStateListOf<TvRoute>(TvRoute.Home) }
+    val browse = remember { TvBrowseState() }
     var homeNav by remember { mutableIntStateOf(0) }
 
     fun push(route: TvRoute) {
@@ -169,12 +266,17 @@ private fun TvRoot(scale: Float, onScaleChange: (Float) -> Unit) {
     when (val current = backStack.last()) {
         TvRoute.Home -> TvHome(
             nav = homeNav,
+            browse = browse,
             onNav = { homeNav = it },
             scale = scale,
             onScaleChange = onScaleChange,
             onVideo = { push(TvRoute.Detail(it.id, it.title)) },
-            onTopic = { slug, title -> push(TvRoute.Topic(slug, title)) },
-            onTag = { slug, title -> push(TvRoute.Tag(slug, title)) }
+            onTopic = { slug, title ->
+                push(TvRoute.Listing(title, TvListState { Api.topicVideos(slug, it) }))
+            },
+            onTag = { slug, title ->
+                push(TvRoute.Listing("# $title", TvListState { Api.tagVideos(slug, it) }))
+            }
         )
         is TvRoute.Detail -> TvDetail(
             id = current.id,
@@ -182,32 +284,20 @@ private fun TvRoot(scale: Float, onScaleChange: (Float) -> Unit) {
             onBack = ::pop,
             onPlay = { video, ep -> push(TvRoute.Player(video, ep)) },
             onOpen = { push(TvRoute.Detail(it.id, it.title)) },
-            onTag = { keyword -> push(TvRoute.SearchList(keyword)) }
+            onTag = { keyword ->
+                push(TvRoute.Listing("# $keyword", TvListState { Api.search(keyword, it) }))
+            }
         )
         is TvRoute.Player -> TvPlayer(
             video = current.video,
             initialEp = current.ep,
             onBack = ::pop
         )
-        is TvRoute.Topic -> TvTopic(
-            slug = current.slug,
+        is TvRoute.Listing -> TvTopic(
             title = current.title,
+            list = current.list,
             onBack = ::pop,
             onVideo = { push(TvRoute.Detail(it.id, it.title)) }
-        )
-        is TvRoute.Tag -> TvTopic(
-            slug = current.slug,
-            title = "# ${current.title}",
-            onBack = ::pop,
-            onVideo = { push(TvRoute.Detail(it.id, it.title)) },
-            isTag = true
-        )
-        is TvRoute.SearchList -> TvTopic(
-            slug = current.keyword,
-            title = "# ${current.keyword}",
-            onBack = ::pop,
-            onVideo = { push(TvRoute.Detail(it.id, it.title)) },
-            isSearch = true
         )
     }
 }
@@ -232,6 +322,7 @@ internal fun Modifier.tvKey(onClick: () -> Unit): Modifier = this
 @Composable
 private fun TvHome(
     nav: Int,
+    browse: TvBrowseState,
     onNav: (Int) -> Unit,
     scale: Float,
     onScaleChange: (Float) -> Unit,
@@ -239,121 +330,39 @@ private fun TvHome(
     onTopic: (String, String) -> Unit,
     onTag: (String, String) -> Unit
 ) {
-    var rankType by remember { mutableStateOf("hot") }
-    var homeTrend by remember { mutableIntStateOf(0) }
-    var catTrend by remember { mutableIntStateOf(0) }
-    var originalTab by remember { mutableIntStateOf(0) }
-    var featured by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var homeLatest by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var homeHot by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var homeOriginal by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var duanjuLatest by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var duanjuHot by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var duanjuRec by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var manjuLatest by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var manjuHot by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var manjuRec by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var originalAll by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var originalDuanju by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var originalManju by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var ranksByType by remember { mutableStateOf<Map<String, List<Video>>>(emptyMap()) }
-    var topics by remember { mutableStateOf<List<Topic>>(emptyList()) }
-    var tags by remember { mutableStateOf<List<Tag>>(emptyList()) }
     var history by remember { mutableStateOf<List<Store.History>>(emptyList()) }
     var favorites by remember { mutableStateOf<List<Store.Favorite>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var homeLoaded by remember { mutableStateOf(false) }
-    var duanjuLoaded by remember { mutableStateOf(false) }
-    var manjuLoaded by remember { mutableStateOf(false) }
-    var originalLoaded by remember { mutableStateOf(false) }
-    var topicsLoaded by remember { mutableStateOf(false) }
+    var loading by remember(nav) {
+        mutableStateOf((nav == 0 && browse.home == null) || (nav == 5 && browse.topics == null) || nav == 7)
+    }
+    var error by remember(nav) { mutableStateOf<String?>(null) }
     val context = LocalContext.current
-
     var retry by remember { mutableIntStateOf(0) }
-    LaunchedEffect(nav, rankType, retry) {
-        error = null
-        val needFetch = when (nav) {
-            0 -> !homeLoaded
-            1 -> !duanjuLoaded
-            2 -> !manjuLoaded
-            3 -> !originalLoaded
-            4 -> ranksByType[rankType] == null
-            5 -> !topicsLoaded
-            7 -> true
-            else -> false
-        }
-        if (!needFetch) {
-            loading = false
-            return@LaunchedEffect
-        }
+    LaunchedEffect(nav, retry) {
+        if (!loading && error == null) return@LaunchedEffect
         loading = true
-        runCatching {
+        error = null
+        try {
             when (nav) {
-                0 -> coroutineScope {
-                    val f = async { runCatching { Api.featured(20) }.getOrDefault(emptyList()) }
-                    val dl = async { runCatching { Api.category("ai-duanju", 1, 20, "latest").items }.getOrDefault(emptyList()) }
-                    val dh = async { runCatching { Api.category("ai-duanju", 1, 20, "hot").items }.getOrDefault(emptyList()) }
-                    val og = async { runCatching { Api.original(1, 20).items }.getOrDefault(emptyList()) }
-                    val tp = async { runCatching { Api.topics() }.getOrDefault(emptyList()) }
-                    val tg = async {
-                        runCatching { Api.tagCategories().flatMap { it.tags }.take(24) }
-                            .getOrDefault(emptyList())
-                    }
-                    featured = f.await()
-                    homeLatest = dl.await()
-                    homeHot = dh.await()
-                    homeOriginal = og.await()
-                    topics = tp.await()
-                    tags = tg.await()
-                    if (featured.isEmpty() && homeLatest.isEmpty() && homeOriginal.isEmpty() &&
-                        homeHot.isEmpty() && tags.isEmpty() && topics.isEmpty()) {
-                        error = "首页内容加载失败，请检查网络后重试"
-                    } else {
-                        homeLoaded = true
-                    }
+                0 -> {
+                    val (feed, topics) = loadHome(browse.topics)
+                    browse.home = feed
+                    if (topics.isNotEmpty()) browse.topics = topics
                 }
-                1 -> coroutineScope {
-                    val l = async { runCatching { Api.channel("ai-duanju", "latest", 1).items }.getOrDefault(emptyList()) }
-                    val h = async { runCatching { Api.channel("ai-duanju", "hot", 1).items }.getOrDefault(emptyList()) }
-                    duanjuLatest = l.await()
-                    duanjuHot = h.await()
-                    duanjuRec = pickFeatured(duanjuLatest, duanjuHot)
-                    duanjuLoaded = true
-                }
-                2 -> coroutineScope {
-                    val l = async { runCatching { Api.channel("ai-manju", "latest", 1).items }.getOrDefault(emptyList()) }
-                    val h = async { runCatching { Api.channel("ai-manju", "hot", 1).items }.getOrDefault(emptyList()) }
-                    manjuLatest = l.await()
-                    manjuHot = h.await()
-                    manjuRec = pickFeatured(manjuLatest, manjuHot)
-                    manjuLoaded = true
-                }
-                3 -> coroutineScope {
-                    val all = async { runCatching { Api.originalChannel("all", 1).items }.getOrDefault(emptyList()) }
-                    val duanju = async { runCatching { Api.originalChannel("duanju", 1).items }.getOrDefault(emptyList()) }
-                    val manju = async { runCatching { Api.originalChannel("manju", 1).items }.getOrDefault(emptyList()) }
-                    originalAll = all.await()
-                    originalDuanju = duanju.await()
-                    originalManju = manju.await()
-                    originalLoaded = true
-                }
-                4 -> {
-                    val list = Api.ranks(rankType, 1, 60).items
-                    ranksByType = ranksByType + (rankType to list)
-                }
-                5 -> {
-                    topics = Api.topics()
-                    topicsLoaded = true
-                }
+                5 -> browse.topics = withContext(Dispatchers.IO) { Api.topics() }
                 7 -> {
-                    history = Store.history(context)
-                    favorites = Store.favorites(context)
+                    val lists = withContext(Dispatchers.IO) { Store.history(context) to Store.favorites(context) }
+                    history = lists.first
+                    favorites = lists.second
                 }
-                else -> Unit
             }
-        }.onFailure { error = it.message }
-        loading = false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            error = failure.message ?: "加载失败"
+        } finally {
+            loading = false
+        }
     }
 
     Row(Modifier.fillMaxSize().background(Bg)) {
@@ -391,30 +400,32 @@ private fun TvHome(
                         Text(error.orEmpty(), color = Danger, fontSize = 15.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         TvSmallButton("重新加载") { retry++ }
                     }
-                    nav == 0 -> TvHomeFeed(
-                        featured, homeLatest, homeHot, homeOriginal, tags, topics, homeTrend,
-                        { homeTrend = it }, onVideo, onTopic, onTag
-                    )
-                    nav == 1 -> TvCategoryPage(duanjuLatest, duanjuHot, duanjuRec, catTrend, { catTrend = it }, onVideo)
-                    nav == 2 -> TvCategoryPage(manjuLatest, manjuHot, manjuRec, catTrend, { catTrend = it }, onVideo)
+                    nav == 0 -> browse.home?.let { home ->
+                        TvHomeFeed(
+                            home.featured, home.latest, home.hot, home.original, home.tags,
+                            browse.topics.orEmpty(), browse.homeTrend,
+                            { browse.homeTrend = it }, onVideo, onTopic, onTag
+                        )
+                    }
+                    nav == 1 || nav == 2 -> {
+                        val channel = if (nav == 1) browse.short else browse.comic
+                        TvCategoryPage(channel, browse.catTrend, { browse.catTrend = it }, onVideo)
+                    }
                     nav == 3 -> Column(Modifier.fillMaxSize()) {
-                        TvTabRow(listOf("全部原创", "原创短剧", "原创漫剧"), originalTab) { originalTab = it }
-                        Spacer(Modifier.height(12.dp))
-                        val list = when (originalTab) {
-                            1 -> originalDuanju
-                            2 -> originalManju
-                            else -> originalAll
+                        TvTabRow(listOf("全部原创", "原创短剧", "原创漫剧"), browse.originalTab) {
+                            browse.originalTab = it
                         }
-                        TvVideoGrid(list, onVideo, Modifier.weight(1f))
+                        Spacer(Modifier.height(12.dp))
+                        TvVideoGrid(browse.originals[browse.originalTab], onVideo, Modifier.weight(1f))
                     }
                     nav == 4 -> TvRankPage(
-                        rankType,
-                        ranksByType[rankType].orEmpty(),
-                        { rankType = it },
+                        browse.rankType,
+                        browse.ranks.getValue(browse.rankType),
+                        { browse.rankType = it },
                         onVideo
                     )
-                    nav == 5 -> TvTopics(topics, onTopic)
-                    nav == 6 -> TvSearchPage(tags, onVideo, onTag)
+                    nav == 5 -> TvTopics(browse.topics.orEmpty(), onTopic)
+                    nav == 6 -> TvSearchPage(browse, onVideo, onTag)
                     nav == 7 -> TvMine(history, favorites, onVideo)
                     else -> TvSettings(scale, onScaleChange)
                 }
@@ -477,9 +488,7 @@ private fun TvTabRow(labels: List<String>, selected: Int, onSelect: (Int) -> Uni
 
 @Composable
 private fun TvCategoryPage(
-    latest: List<Video>,
-    hot: List<Video>,
-    rec: List<Video>,
+    channel: TvChannel,
     trend: Int,
     onTrend: (Int) -> Unit,
     onVideo: (Video) -> Unit
@@ -487,19 +496,14 @@ private fun TvCategoryPage(
     Column(Modifier.fillMaxSize()) {
         TvTabRow(listOf("最近更新", "当前热播", "精选推荐"), trend, onTrend)
         Spacer(Modifier.height(12.dp))
-        val list = when (trend) {
-            1 -> hot
-            2 -> rec
-            else -> latest
-        }
-        TvVideoGrid(list, onVideo, Modifier.weight(1f))
+        TvVideoGrid(channel.tabs[trend], onVideo, Modifier.weight(1f))
     }
 }
 
 @Composable
 private fun TvRankPage(
     rankType: String,
-    ranks: List<Video>,
+    ranks: TvListState,
     onType: (String) -> Unit,
     onVideo: (Video) -> Unit
 ) {
@@ -517,27 +521,17 @@ private fun TvRankPage(
 
 @Composable
 private fun TvSearchPage(
-    hotTags: List<Tag>,
+    browse: TvBrowseState,
     onVideo: (Video) -> Unit,
     onTag: (String, String) -> Unit
 ) {
-    var query by remember { mutableStateOf("") }
-    var submitted by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val query = browse.query
+    val hotTags = browse.home?.tags.orEmpty()
+    val results = browse.search
 
-    LaunchedEffect(submitted) {
-        if (submitted.isBlank()) {
-            results = emptyList()
-            return@LaunchedEffect
-        }
-        loading = true
-        error = null
-        runCatching { Api.search(submitted, 1, 48).items }
-            .onSuccess { results = it }
-            .onFailure { error = it.message }
-        loading = false
+    fun search() {
+        val keyword = query.trim()
+        browse.search = if (keyword.isBlank()) null else TvListState { page -> Api.search(keyword, page, 48) }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -548,11 +542,11 @@ private fun TvSearchPage(
         ) {
             OutlinedTextField(
                 value = query,
-                onValueChange = { query = it },
+                onValueChange = { browse.query = it },
                 singleLine = true,
                 placeholder = { Text("输入关键词搜索剧集", color = Muted, fontSize = 14.sp) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { submitted = query.trim() }),
+                keyboardActions = KeyboardActions(onSearch = { search() }),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Amber,
                     unfocusedBorderColor = BorderSubtle,
@@ -564,18 +558,14 @@ private fun TvSearchPage(
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.weight(1f)
             )
-            TvSmallButton("搜索", selected = true) { submitted = query.trim() }
+            TvSmallButton("搜索", selected = true) { search() }
             if (query.isNotEmpty()) {
-                TvSmallButton("清空") { query = ""; submitted = "" }
+                TvSmallButton("清空") { browse.query = ""; browse.search = null }
             }
         }
         Spacer(Modifier.height(12.dp))
         when {
-            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Amber)
-            }
-            error != null -> Text("搜索失败：$error", color = Danger, fontSize = 14.sp)
-            submitted.isNotBlank() -> TvVideoGrid(results, onVideo, Modifier.weight(1f))
+            results != null -> TvVideoGrid(results, onVideo, Modifier.weight(1f))
             hotTags.isNotEmpty() -> {
                 Text("热门标签快捷筛选", color = Muted, fontSize = 14.sp)
                 Spacer(Modifier.height(10.dp))
@@ -591,31 +581,92 @@ private fun TvSearchPage(
 
 @Composable
 private fun TvVideoGrid(
-    videos: List<Video>,
+    list: TvListState,
     onVideo: (Video) -> Unit,
     modifier: Modifier = Modifier,
     showRankBadge: Boolean = false
-) {
-    if (videos.isEmpty()) {
-        Text("暂无内容", color = Muted, fontSize = 14.sp)
-        return
-    }
+) = key(list) {
+    val page by list.pager.state.collectAsState()
+    val videos = page.videos
+    val grid = list.grid
+    val scope = rememberCoroutineScope()
     BoxWithConstraints(modifier.fillMaxSize()) {
         val columns = (maxWidth.value / 166f).toInt().coerceIn(2, 10)
+        LaunchedEffect(columns, videos.size) {
+            // 快速切走再返回时，先等上一轮取消完成，避免漏掉首屏请求。
+            snapshotFlow {
+                val last = grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                !page.loading && page.nextPage != null && page.error == null &&
+                    nearGridEnd(last, videos.size, columns)
+            }.first { it }
+            list.pager.loadNext()
+        }
+        if (videos.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                when {
+                    page.error != null -> TvSmallButton("加载失败，重新加载") {
+                        scope.launch { list.pager.loadNext() }
+                    }
+                    page.nextPage != null -> CircularProgressIndicator(color = Amber)
+                    else -> Text("暂无内容", color = Muted, fontSize = 14.sp)
+                }
+            }
+            return@BoxWithConstraints
+        }
+
+        PrefetchCovers(videos, columns) { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
+            state = grid,
             modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
             contentPadding = PaddingValues(horizontal = 7.dp, vertical = 12.dp)
         ) {
-            gridItemsIndexed(videos) { index, video ->
+            gridItemsIndexed(videos, key = { _, video -> video.id }) { index, video ->
+                val restore = list.returnTo == video.id
+                val focus = if (restore) remember { FocusRequester() } else null
                 TvVideoCard(
                     video = video,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = if (focus != null) Modifier.fillMaxWidth().focusRequester(focus)
+                        else Modifier.fillMaxWidth(),
                     rank = if (showRankBadge) index + 1 else null,
-                    onVideo = onVideo
+                    onVideo = {
+                        list.returnTo = it.id
+                        onVideo(it)
+                    }
                 )
+                if (focus != null) LaunchedEffect(focus) {
+                    focus.requestFocus()
+                    list.returnTo = null
+                }
+            }
+            if (page.loading || page.error != null) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
+                        if (page.error != null) {
+                            TvSmallButton("下一页加载失败，重试") { scope.launch { list.pager.loadNext() } }
+                        } else {
+                            Text("正在加载下一页…", color = Muted, fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrefetchCovers(videos: List<Video>, ahead: Int, lastVisible: () -> Int?) {
+    // 快速连按只预读停下来的下一行，滚动时只观察索引，不让网格逐帧重组。
+    LaunchedEffect(videos, ahead, lastVisible) {
+        snapshotFlow(lastVisible).collectLatest { last ->
+            if (last == null || last >= videos.lastIndex) return@collectLatest
+            delay(80)
+            coroutineScope {
+                for (index in (last + 1)..minOf(last + ahead, videos.lastIndex)) {
+                    launch { CoverLoader.load(videos[index].cover) }
+                }
             }
         }
     }
@@ -629,15 +680,11 @@ private fun TvVideoCard(
     onVideo: (Video) -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.05f else 1f, label = "card-scale")
-    val bringIntoView = remember { BringIntoViewRequester() }
-    LaunchedEffect(focused) {
-        if (focused) runCatching { bringIntoView.bringIntoView() }
-    }
+    val scale by animateFloatAsState(if (focused) 1.05f else 1f, tween(100), label = "card-scale")
+    // focusable 会自动将卡片滚入可见区域，避免重复启动滚动动画。
     Column(
         modifier
             .graphicsLayer { scaleX = scale; scaleY = scale }
-            .bringIntoViewRequester(bringIntoView)
             .onFocusChanged { focused = it.isFocused }
             .tvKey { onVideo(video) }
             .focusable()
@@ -684,7 +731,7 @@ private fun TvVideoCard(
             }
             if (video.score > 0) {
                 Text(
-                    "%.1f".format(video.score),
+                    remember(video.score) { "%.1f".format(video.score) },
                     color = Amber,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -762,7 +809,6 @@ private fun TvRail(items: List<TvNavItem>, selected: Int, onSelect: (Int) -> Uni
         }
     }
     LaunchedEffect(Unit) {
-        delay(220)
         runCatching { first.requestFocus() }
     }
 }
@@ -836,12 +882,15 @@ private fun TvSection(title: String, videos: List<Video>, onVideo: (Video) -> Un
 
 @Composable
 private fun TvPosterRow(videos: List<Video>, onVideo: (Video) -> Unit) {
-    // 缩放焦点框不参与布局，首尾两张海报也需要留出边距。
+    val row = rememberLazyListState()
+    val posters = remember(videos) { videos.distinctBy { it.id } }
+    PrefetchCovers(posters, 2) { row.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
     LazyRow(
+        state = row,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 9.dp)
     ) {
-        rowItemsIndexed(videos) { _, video ->
+        rowItemsIndexed(posters, key = { _, video -> video.id }) { _, video ->
             TvVideoCard(video, Modifier.width(156.dp), onVideo = onVideo)
         }
     }
@@ -1249,55 +1298,19 @@ private fun TvDetail(
 
 @Composable
 private fun TvTopic(
-    slug: String,
     title: String,
+    list: TvListState,
     onBack: () -> Unit,
-    onVideo: (Video) -> Unit,
-    isTag: Boolean = false,
-    isSearch: Boolean = false
+    onVideo: (Video) -> Unit
 ) {
-    var videos by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var page by remember { mutableIntStateOf(1) }
-    var pages by remember { mutableIntStateOf(1) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
     BackHandler(onBack = onBack)
-
-    LaunchedEffect(page) {
-        loading = true
-        error = null
-        runCatching {
-            val result = when {
-                isSearch -> Api.search(slug, page)
-                isTag -> Api.tagVideos(slug, page)
-                else -> Api.topicVideos(slug, page)
-            }
-            videos = if (page == 1) result.items else videos + result.items
-            pages = result.pages
-        }.onFailure { error = it.message }
-        loading = false
-    }
-
     Column(Modifier.fillMaxSize().background(Bg).padding(22.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TvSmallButton("← 返回") { onBack() }
             Text(title, color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Black)
         }
         Spacer(Modifier.height(12.dp))
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                loading && videos.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Amber)
-                }
-                videos.isEmpty() -> Text("暂无内容", color = Muted, fontSize = 14.sp)
-                else -> TvVideoGrid(videos, onVideo)
-            }
-        }
-        if (page < pages) {
-            Spacer(Modifier.height(8.dp))
-            TvSmallButton("加载更多") { page += 1 }
-        }
-        error?.let { Text(it, color = Danger) }
+        TvVideoGrid(list, onVideo, Modifier.weight(1f))
     }
 }
 

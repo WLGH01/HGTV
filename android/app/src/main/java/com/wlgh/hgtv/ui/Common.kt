@@ -1,6 +1,5 @@
 package com.wlgh.hgtv.ui
 
-import android.graphics.Bitmap
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -23,6 +22,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.wlgh.hgtv.BuildConfig
 import com.wlgh.hgtv.data.CoverLoader
 
 @Composable
@@ -31,31 +31,33 @@ fun CoverImage(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop
 ) {
-    var bitmap by remember(url) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(url) {
-        bitmap = if (url.isBlank()) null else CoverLoader.load(url)
+    var bitmap by remember(url) { mutableStateOf(CoverLoader.peek(url)) }
+    if (bitmap == null && url.isNotBlank()) {
+        LaunchedEffect(url) { bitmap = CoverLoader.load(url) }
     }
-    val alpha by animateFloatAsState(
-        targetValue = if (bitmap != null) 1f else 0f,
-        animationSpec = tween(durationMillis = 180),
-        label = "cover-fade"
-    )
+    val imageModifier = if (BuildConfig.FLAVOR == "tv") {
+        Modifier.fillMaxSize()
+    } else {
+        val alpha by animateFloatAsState(
+            targetValue = if (bitmap != null) 1f else 0f,
+            animationSpec = tween(durationMillis = 180),
+            label = "cover-fade"
+        )
+        Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha }
+    }
+    val placeholder = remember {
+        Brush.linearGradient(listOf(Color(0xFF1A1D26), Color(0xFF12141B)))
+    }
     Box(
-        modifier.background(
-            Brush.linearGradient(
-                listOf(Color(0xFF1A1D26), Color(0xFF12141B))
-            )
-        ),
+        modifier.background(placeholder),
         contentAlignment = Alignment.Center
     ) {
         val b = bitmap
         if (b != null) {
             Image(
-                bitmap = b.asImageBitmap(),
+                bitmap = remember(b) { b.asImageBitmap() },
                 contentDescription = null,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { this.alpha = alpha },
+                modifier = imageModifier,
                 contentScale = contentScale
             )
         } else {
