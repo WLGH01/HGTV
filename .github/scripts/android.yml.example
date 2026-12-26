@@ -2,7 +2,7 @@ name: Build Android APKs
 
 on:
   push:
-    branches: [main, feature/hgtv-updates]
+    branches: [main]
     tags: ["v*"]
     paths:
       - "android/**"
@@ -32,12 +32,17 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Test release metadata and Worker
+        run: node --test .github/scripts/updates.test.mjs
+
       - name: Restore persistent signing key
+        if: github.ref == 'refs/heads/main'
         id: signing
         env:
           KEYSTORE: ${{ secrets.HGTV_DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$KEYSTORE" ]; then
+            umask 077
             mkdir -p "$HOME/.android"
             printf '%s' "$KEYSTORE" | base64 --decode > "$HOME/.android/debug.keystore"
             echo "stable=true" >> "$GITHUB_OUTPUT"
@@ -75,7 +80,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish latest APKs to Releases
-        if: github.ref == 'refs/heads/main' && steps.signing.outputs.stable == 'true' && github.run_attempt == 1
+        if: github.ref == 'refs/heads/main' && steps.signing.outputs.stable == 'true' && github.run_attempt == '1'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest

@@ -82,6 +82,20 @@ android/app/build/outputs/apk/tv/debug/app-tv-debug.apk
    - [HGTV-phone-debug.apk](https://github.com/WLGH01/HGTV/releases/latest/download/HGTV-phone-debug.apk)
    - [HGTV-tv-debug.apk](https://github.com/WLGH01/HGTV/releases/latest/download/HGTV-tv-debug.apk)
 
+## 应用更新（2.3.0）
+
+- 手机进入「我的」，TV 进入「设置」。启动时自动查询，已确认当前版本与线上一致后 24 小时内跳过自动查询。手动检查随时可用。
+- 客户端直接读取 GitHub 固定标签 `latest` 下的 `updates.json`，按设备和版本号选择 APK。用户点击下载后可以离开设置页，进程被系统终止后需重新下载。安装前核对大小、SHA-256、包名、版本号与签名，由系统确认安装。
+- Worker 部署后访问 `/admin/updates` 查看两个版本的下载信息，JSON 接口为 `/api/updates`。这是公开只读页面，不提供上传或修改发布的操作。缺少清单时页面提供现有发布包链接，客户端无法判定新版本。
+
+### 启用自动发布
+
+1. 准备项目专用的固定 Android debug 格式签名文件（别名 `androiddebugkey`，标准 debug 口令），将其 Base64 内容设为 GitHub Actions Secret `HGTV_DEBUG_KEYSTORE_BASE64`。妥善备份，禁止将签名文件提交到仓库。不同签名的旧安装无法直接覆盖，卸载会清除本地收藏和历史。
+2. 使用有工作流写权限的账号，将 [.github/scripts/android.yml.example](.github/scripts/android.yml.example) 替换到 `.github/workflows/android.yml`，连同源码合并到 main。现有工作流只发布 APK。新版工作流以 1000 加运行序号生成版本号，根据 Gradle 输出生成清单。只有 main 首次运行且配置固定签名时才更新滚动发布，重跑只生成构建产物。
+3. 在 `web/` 运行 `npx wrangler deploy` 部署 Worker。客户端更新独立于 Worker。首次发布后从 GitHub 手动安装对应的固定签名版，后续版本即可应用内更新。
+
+在仓库根目录运行 `node --test .github/scripts/updates.test.mjs`（Node 22）验证清单生成和 Worker 接口。
+
 ## 说明
 
 - APK 为 debug 签名，适合侧载；上架应用商店需要自行配置 release 签名。
