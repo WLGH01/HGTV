@@ -1167,6 +1167,7 @@ private fun MineFeed(onHistory: (String, String, Int) -> Unit) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
+        item { UpdatePanel() }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("继续观看", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))

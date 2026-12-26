@@ -11,12 +11,13 @@ android {
     defaultConfig {
         minSdk = 21
         targetSdk = 35
-        versionCode = 9
-        versionName = "2.2.1"
+        versionCode = providers.gradleProperty("hgtvVersionCode").orNull?.toInt() ?: 10
+        versionName = "2.3.0"
     }
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     flavorDimensions += "device"

@@ -67,25 +67,27 @@ object CoverLoader {
         if (url.isBlank()) return null
         cache.get(url)?.let { return it }
         val deferred = synchronized(inFlight) {
-            inFlight[url] ?: scope.async { fetch(url) }.also { inFlight[url] = it }
-        }
-        try {
-            return deferred.await()
-        } finally {
-            synchronized(inFlight) {
-                if (inFlight[url] === deferred) inFlight.remove(url)
+            inFlight[url] ?: scope.async { fetch(url) }.also { task ->
+                inFlight[url] = task
+                task.invokeOnCompletion {
+                    synchronized(inFlight) {
+                        if (inFlight[url] === task) inFlight.remove(url)
+                    }
+                }
             }
         }
+        return deferred.await()
     }
 
     private suspend fun fetch(url: String): Bitmap? {
         cache.get(url)?.let { return it }
-        var bytes = readDisk(url)
-        if (bytes == null) {
-            bytes = download(url) ?: return null
+        val cached = readDisk(url)?.let { decodeScaled(it) }
+        val bitmap = cached ?: run {
+            val bytes = download(url) ?: return null
+            val decoded = decodeScaled(bytes) ?: return null
             writeDisk(url, bytes)
+            decoded
         }
-        val bitmap = decodeScaled(bytes) ?: return null
         cache.put(url, bitmap)
         return bitmap
     }

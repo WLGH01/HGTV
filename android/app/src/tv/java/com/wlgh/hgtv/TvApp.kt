@@ -1074,7 +1074,9 @@ private fun TvSettings(scale: Float, onScaleChange: (Float) -> Unit) {
         0.6f, 0.7f, 0.8f, 0.9f, 1f,
         1.1f, 1.2f, 1.3f, 1.4f, 1.5f
     )
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        UpdatePanel()
+        Spacer(Modifier.height(18.dp))
         Text("界面比例", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         Text("调整整个 TV 界面的字号和控件大小，设置保存在本机。默认 120%。", color = Muted, fontSize = 13.sp)
