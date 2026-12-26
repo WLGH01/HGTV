@@ -4,87 +4,78 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>播放 · 黄果解析</title>
-<link rel="stylesheet" href="style.css?v=20261123d">
-<link rel="stylesheet" href="play.css?v=20261123d">
+<link rel="stylesheet" href="style.css?v=20261226">
+<link rel="stylesheet" href="play.css?v=20261226">
 </head>
 <body class="play-body">
-<header class="topbar">
-  <div class="brand"><a class="mark" href="index.html">黄</a><div><a class="home-link" href="index.html"><strong>黄果解析</strong></a><small>播放页</small></div></div>
-  <nav class="top-nav">
-    
-    <a href="home.html">首页</a><a href="index.html">全部剧集</a>
-    <a href="ranks.html">排行榜</a>
-    <a href="topics.html">专辑专题</a>
-    <a href="original.html">黄果原创</a>
-    <a href="chigua.html">黄果吃瓜</a>
-    <a href="blog.html">博客</a>
-    <a href="api.html">接口</a>
-  </nav>
-</header>
+<header class="topbar"></header>
+<script src="app.js?v=20261226"></script>
 
 <main class="play-main">
-  <section class="player-wrap">
-    <div class="player-box" id="player-box">
-      <div class="player-loading" id="player-loading">正在加载播放器…</div>
-      <video id="video" playsinline preload="metadata"></video>
-      <div class="hg-ctrl" id="hg-ctrl">
-        <button id="btn-play" title="播放/暂停">▶</button>
-        <span class="hg-time" id="hg-time">00:00 / 00:00</span>
-        <div class="hg-seek" id="hg-seek">
-          <div class="hg-seek-track">
-            <div class="hg-seek-buffer" id="hg-buffer"></div>
-            <div class="hg-seek-played" id="hg-played"></div>
-            <div class="hg-seek-thumb" id="hg-thumb"></div>
+  <div class="watch">
+    <section class="player-wrap">
+      <div class="player-box" id="player-box">
+        <div class="player-loading" id="player-loading">正在加载播放器…</div>
+        <video id="video" playsinline preload="metadata"></video>
+        <div class="hg-ctrl" id="hg-ctrl">
+          <button id="btn-play" aria-label="播放" title="播放/暂停">▶</button>
+          <span class="hg-time" id="hg-time">00:00 / 00:00</span>
+          <div class="hg-seek" id="hg-seek" role="slider" aria-label="播放进度" aria-valuenow="0" tabindex="0">
+            <div class="hg-seek-track">
+              <div class="hg-seek-buffer" id="hg-buffer"></div>
+              <div class="hg-seek-played" id="hg-played"></div>
+              <div class="hg-seek-thumb" id="hg-thumb"></div>
+            </div>
           </div>
+          <button id="btn-mute" title="静音" aria-label="静音" aria-pressed="false">
+            <svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z"/><path class="sound" d="M16 9q3 3 0 6M19 6q5 6 0 12"/><path class="muted" d="m16 10 5 5m0-5-5 5"/></svg>
+          </button>
+          <button id="btn-fs" aria-label="切换全屏" title="全屏"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>
         </div>
-        <button id="btn-mute" title="静音">🔊</button>
-        <button id="btn-fs" title="全屏">⛶</button>
       </div>
-    </div>
-    <div class="player-bar">
-      <div class="player-title" id="player-title">加载中…</div>
-      <div class="player-actions">
-        <button id="btn-prev" disabled>上一集</button>
-        <button id="btn-next" disabled>下一集</button>
-        <a id="btn-source" class="ghost" href="#" target="_blank" rel="noreferrer">原始地址 ↗</a>
+      <div class="player-bar">
+        <div class="player-title" id="player-title">加载中…</div>
+        <div class="player-actions">
+          <button id="btn-prev" disabled>上一集</button>
+          <button id="btn-next" disabled>下一集</button>
+          <a id="btn-source" class="ghost" hidden target="_blank" rel="noreferrer">原始地址 ↗</a>
+        </div>
       </div>
-    </div>
-    <div id="warn"></div>
-    <div class="player-status" id="player-status"></div>
-  </section>
+      <div id="warn"></div>
+      <div class="player-status" role="status" id="player-status"></div>
+    </section>
+
+    <section class="ep-block">
+      <div class="panel-head"><h2>选集</h2><span class="status" id="ep-count"></span>
+        <button id="expand-episodes" aria-controls="episodes" aria-expanded="false" hidden>展开全部</button>
+      </div>
+      <div class="episodes" id="episodes"></div>
+    </section>
+  </div>
 
   <section class="info-grid">
-    <aside class="poster-col">
-      <div class="poster" id="poster"></div>
-      <div class="meta-list" id="meta-list"></div>
-    </aside>
+    <div class="poster" id="poster"></div>
     <div class="info-col">
-      <span class="section-label">DETAIL · 剧集信息</span>
       <h1 id="title">加载中…</h1>
       <div class="tags" id="tags"></div>
-      <p class="desc" id="desc"></p>
-      <div class="ep-block">
-        <div class="ep-head"><span class="section-label">EPISODES · 选集</span><span id="ep-count"></span></div>
-        <div class="episodes" id="episodes"></div>
-      </div>
-      <div class="related-block">
-        <div class="ep-head"><span class="section-label">RELATED · 猜你喜欢</span></div>
-        <section class="grid" id="related"></section>
-      </div>
+      <div class="meta-list" id="meta-list"></div>
     </div>
+    <p class="desc" id="desc"></p>
+  </section>
+  <section class="panel related-block">
+    <div class="panel-head"><h2>猜你喜欢</h2></div>
+    <div class="grid" id="related"></div>
   </section>
 </main>
 
-<footer>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
+<footer><a href="https://huangguoai.com" target="_blank" rel="noreferrer">官方站 ↗</a>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
 
 <script src="https://huangguo-parser.13681235735.workers.dev/hls.js"></script>
-<script src="app.js?v=20261123d"></script>
 <script>
 const $=s=>document.querySelector(s);
 let hlsPlayer=null;
 let DATA={id:'',ep:'1',episodes:[],list:null};
 
-function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function qs(k,d){const v=new URLSearchParams(location.search).get(k);return v===null?d:v}
 function fmtDur(s){s=Math.round(Number(s)||0);if(!s)return '-';const m=Math.floor(s/60),r=s%60;return m?m+' 分 '+r+' 秒':r+' 秒';}
 
@@ -114,6 +105,9 @@ function bindControls(){
   function paint(){
     const d=video.duration;
     const pct=(d&&isFinite(d))?(video.currentTime/d*100):0;
+    seek.setAttribute('aria-valuenow', Math.round(pct));
+    seek.setAttribute('aria-valuetext',fmtTime(video.currentTime));
+    btnPlay.setAttribute('aria-label', video.paused?'播放':'暂停');
     played.style.width=pct+'%';
     thumb.style.left=pct+'%';
     let buf=0;
@@ -132,7 +126,7 @@ function bindControls(){
   btnPlay.onclick=()=>{ video.paused?video.play().catch(()=>{}):video.pause(); };
   video.addEventListener('click',()=>{ video.paused?video.play().catch(()=>{}):video.pause(); });
 
-  btnMute.onclick=()=>{ video.muted=!video.muted; btnMute.textContent=video.muted?'🔇':'🔊'; };
+  btnMute.onclick=()=>{ video.muted=!video.muted; btnMute.setAttribute('aria-pressed',video.muted); };
   btnFs.onclick=()=>{
     if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});
     else if(box.requestFullscreen)box.requestFullscreen().catch(()=>{});
@@ -148,6 +142,14 @@ function bindControls(){
   }
 
   // 拖动/点击跳转：按下即跟随，松开结束
+  seek.addEventListener('keydown', e => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (Number.isFinite(video.duration)) {
+      video.currentTime = Math.min(video.duration, Math.max(0, video.currentTime + (e.key === 'ArrowRight' ? 5 : -5)));
+    }
+  });
   let dragging=false;
   function seekTo(ev){
     const r=seek.getBoundingClientRect();
@@ -169,6 +171,7 @@ function bindControls(){
   }
   ['pointermove','pointerdown','touchstart'].forEach(ev=>box.addEventListener(ev,wake,{passive:true}));
   video.addEventListener('play',wake);
+  video.addEventListener('pause',wake);
   wake();
   paint();
   window.__hgPaint = paint;
@@ -209,14 +212,38 @@ function playStream(direct, fallback, triedFallback){
 }
 
 function markActive(ep){
-  document.querySelectorAll('.episodes button').forEach(b=>b.classList.toggle('active',b.dataset.ep===String(ep)));
+  const row = $('#episodes');
+  const expand = $('#expand-episodes');
+  const expanded = expand.getAttribute('aria-expanded') === 'true';
+  expand.hidden = !expanded && row.scrollHeight <= row.clientHeight + 1;
+  row.querySelectorAll('button').forEach(b => {
+    const active = b.dataset.ep === String(ep);
+    b.setAttribute('aria-pressed', active);
+    if (active && (b.offsetTop < row.scrollTop || b.offsetTop + b.offsetHeight > row.scrollTop + row.clientHeight)) {
+      row.scrollTop = b.offsetTop - (row.clientHeight - b.offsetHeight) / 2;
+    }
+  });
   const i=DATA.episodes.findIndex(e=>String(e.ep)===String(ep));
   $('#btn-prev').disabled=i<=0;
   $('#btn-next').disabled=i<0||i>=DATA.episodes.length-1;
 }
 
+let episodeRequest = 0;
 async function loadEpisode(ep,push){
+  const request = ++episodeRequest;
   DATA.ep=String(ep);
+  const title = (DATA.list?.vod_name || '播放') + ' · 第' + DATA.ep + '集';
+  document.title = title + ' · 黄果解析';
+  $('#player-title').textContent = title;
+  $('#btn-source').hidden = true;
+  $('#player-loading').textContent = '正在加载第' + DATA.ep + '集…';
+  const video = $('#video');
+  video.pause();
+  destroyPlayer();
+  if (video.hasAttribute('src')) {
+    video.removeAttribute('src');
+    video.load();
+  }
   markActive(DATA.ep);
   if(push){const u=new URL(location.href);u.searchParams.set('id',DATA.id);u.searchParams.set('ep',DATA.ep);history.replaceState(null,'',u)}
   setPlayerStatus('正在解析第'+DATA.ep+'集…');
@@ -225,13 +252,16 @@ async function loadEpisode(ep,push){
   try{
     // 播放地址只能经 Worker 取：源站加密端点拦截了 github.io 的 Origin
     const d=await getPlay(DATA.id, DATA.ep);
+    if(request !== episodeRequest) return;
     if(!d.url)throw Error('未取到播放地址');
     $('#btn-source').href=d.url;
+    $('#btn-source').hidden=false;
     const parts=['数据源 '+(d.source==='dx150'?'加密接口':'页面数据')];
     if(d.declaredDuration)parts.push('本集 '+fmtDur(d.declaredDuration));
     setPlayerStatus(parts.join(' · '));
     playStream(d.url, d.proxy || null, false);
   }catch(e){
+    if(request !== episodeRequest) return;
     setPlayerStatus('播放地址解析失败，请换一集重试','bad');
     $('#player-loading').textContent='解析失败';
   }
@@ -256,15 +286,14 @@ async function loadRelated(id){
     }
     list=list.filter(x=>String(x.vod_id)!==String(id)).slice(0,6);
     if(!list.length){ $('#related').innerHTML='<div class="empty">暂无推荐</div>'; return; }
-    $('#related').innerHTML=list.map(x=>`<article class="card" data-id="${esc(x.vod_id)}"><div class="cover">${x.vod_pic?imgTag(x.vod_pic,x.vod_name):'<span>黄果</span>'}</div><div class="card-body"><h3>${esc(x.vod_name)}</h3><p>${esc(x.vod_remarks||'')}</p></div></article>`).join('');
-    $('#related').querySelectorAll('.card').forEach(c=>c.onclick=()=>{location.href='play.html?id='+encodeURIComponent(c.dataset.id)+'&ep=1'});
+    $('#related').innerHTML=gridHtml(list);
   }catch(e){$('#related').innerHTML='<div class="empty">推荐加载失败</div>'}
 }
 
 async function init(){
   const id=qs('id','');
   const ep=qs('ep','1');
-  if(!id){$('#title').textContent='缺少剧集参数';setPlayerStatus('请从首页选择剧集进入','bad');return}
+  if(!id){$('#player-loading').textContent=$('#player-title').textContent=$('#title').textContent='缺少剧集参数';setPlayerStatus('请从首页选择剧集进入','bad');return}
   DATA.id=id;
   try{
     const x=(await api('/detail/'+encodeURIComponent(id))).list?.[0];
@@ -276,21 +305,28 @@ async function init(){
       const n=Math.max(1,Number(x.vod_episode_count||x.episode_count||0));
       DATA.episodes=Array.from({length:n},(_,i)=>({ep:String(i+1),title:'第'+(i+1)+'集'}));
     }
-    document.title=x.vod_name+' · 第'+ep+'集 · 黄果解析';
     $('#title').textContent=x.vod_name;
-    $('#player-title').textContent=x.vod_name+' · 第'+ep+'集';
     $('#desc').textContent=x.vod_desc||'暂无简介';
     $('#tags').innerHTML=(x.vod_tags||[]).map(t=>`<span>${esc(t)}</span>`).join('');
     $('#poster').innerHTML=x.vod_pic?imgTag(x.vod_pic,x.vod_name):'<span>黄果</span>';
-    const meta=[['类型',(x.vod_tags||[]).join(' / ')],['集数',x.vod_episode_count?x.vod_episode_count+' 集':'-'],['状态',x.vod_finished?'已完结':'连载中'],['评分',x.vod_score?x.vod_score+' 分':'-'],['年份',x.vod_year||'-'],['作者',x.vod_author||'-'],['热度',x.vod_hot?Number(x.vod_hot).toLocaleString():'-'],['更新',x.vod_created||'-']];
-    $('#meta-list').innerHTML=meta.map(m=>`<div><span>${esc(m[0])}</span><b>${esc(m[1])}</b></div>`).join('');
+    const meta=[['集数',x.vod_episode_count?x.vod_episode_count+' 集':'-'],['状态',x.vod_finished?'已完结':'连载中'],['评分',x.vod_score?x.vod_score+' 分':'-'],['年份',x.vod_year||'-'],['作者',x.vod_author||'-'],['热度',x.vod_hot?Number(x.vod_hot).toLocaleString():'-'],['更新',x.vod_created||'-']];
+    $('#meta-list').innerHTML=meta.filter(([,v])=>v!=='-').map(m=>`<div><span>${esc(m[0])}</span><b>${esc(m[1])}</b></div>`).join('');
     $('#ep-count').textContent=DATA.episodes.length+' 集';
-    $('#episodes').innerHTML=DATA.episodes.map(e=>`<button data-ep="${esc(e.ep)}" class="${String(e.ep)===String(ep)?'active':''}">${esc(e.title||('第'+e.ep+'集'))}</button>`).join('');
+    $('#episodes').innerHTML=DATA.episodes.map(e=>`<button data-ep="${esc(e.ep)}">${esc(e.title||('第'+e.ep+'集'))}</button>`).join('');
     $('#episodes').querySelectorAll('button').forEach(b=>b.onclick=()=>loadEpisode(b.dataset.ep,true));
+    const expand = $('#expand-episodes');
+    expand.onclick = () => {
+      const expanded = expand.getAttribute('aria-expanded') !== 'true';
+      expand.setAttribute('aria-expanded', expanded);
+      expand.textContent = expanded ? '收起' : '展开全部';
+      $('#episodes').classList.toggle('expanded', expanded);
+      markActive(DATA.ep);
+    };
+    window.addEventListener('resize', () => markActive(DATA.ep));
     $('#btn-prev').onclick=()=>step(-1);
     $('#btn-next').onclick=()=>step(1);
     document.addEventListener('keydown',e=>{
-      if(e.target.tagName==='INPUT')return;
+      if(e.target.closest('input, a, nav') || e.altKey || e.ctrlKey || e.metaKey)return;
       if(e.key==='ArrowLeft')step(-1);
       if(e.key==='ArrowRight')step(1);
     });

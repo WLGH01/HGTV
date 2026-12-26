@@ -4,37 +4,20 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>接口列表 · 黄果解析</title>
-<link rel="stylesheet" href="style.css?v=20261123d">
+<link rel="stylesheet" href="style.css?v=20261226">
 </head>
 <body>
-<header class="topbar">
-  <div class="brand"><a class="mark" href="index.html">黄</a><div><a class="home-link" href="index.html"><strong>黄果解析</strong></a><small>接口列表</small></div></div>
-  <nav class="top-nav">
-    
-    <a href="home.html">首页</a><a href="index.html">全部剧集</a>
-    <a href="ranks.html">排行榜</a>
-    <a href="topics.html">专辑专题</a>
-    <a href="original.html">黄果原创</a>
-    <a href="chigua.html">黄果吃瓜</a>
-    <a class="active" href="api.html">接口</a>
-    <a href="https://huangguoai.com" target="_blank" rel="noreferrer">官方站 ↗</a>
-  </nav>
-</header>
+<header class="topbar"></header>
+<script src="app.js?v=20261226"></script>
 
 <main>
-  <section class="hero compact">
-    <div class="eyebrow">API · 接口列表</div>
-    <h1>可用接口</h1>
-    <p>Cloudflare Worker 提供的全部接口。点击任一行可直接在新标签打开测试。</p>
-  </section>
-
   <section class="panel">
-    <div class="panel-head"><div><span class="section-label">ENDPOINTS</span><h2>接口一览</h2></div></div>
+    <div class="panel-head"><h1>接口列表</h1></div>
     <div class="api-list" id="api-list"></div>
   </section>
 
   <section class="panel">
-    <div class="panel-head"><div><span class="section-label">SOURCE</span><h2>数据源说明</h2></div></div>
+    <div class="panel-head"><h2>数据源说明</h2></div>
     <ul class="notes">
       <li>优先使用黄果官方 JSON 接口，HTML 抓取仅作兜底，响应中的 <code>source</code> 字段标明来源。</li>
       <li>封面为 AES-CBC 加密的原始二进制，由 <code>/media</code> 解密后返回。</li>
@@ -44,9 +27,8 @@
   </section>
 </main>
 
-<footer>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
+<footer><a href="https://huangguoai.com" target="_blank" rel="noreferrer">官方站 ↗</a>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
 
-<script src="app.js?v=20261123d"></script>
 <script>
 const SOURCE_DOCS = [
   ["GET", "/api/videos/category/{tid}?page=1&size=50", "\u5206\u7c7b\u5217\u8868\uff0c\u6d4f\u89c8\u5668\u76f4\u8fde"],
@@ -58,6 +40,8 @@ const SOURCE_DOCS = [
   ["POST", "/api/playback/request", "dx150 \u52a0\u5bc6\u901a\u9053\uff0c\u62e6\u622a\u975e\u6e90\u7ad9 Origin"]
 ];
 const WORKER_DOCS = [
+  ["GET", "/admin/updates", "应用更新与 APK 下载"],
+  ["GET", "/api/updates", "应用版本和安装包信息"],
   ["GET", "/api/play?url={pageUrl}&ep={n}", "\u53d6 m3u8 \u64ad\u653e\u5730\u5740\uff0c\u4ec5\u6b64\u4e00\u9879\u7ecf Worker"],
   ["GET", "/media?url={cover}", "\u5c01\u9762 AES-CBC \u89e3\u5bc6\u515c\u5e95"],
   ["GET", "/raw?url={m3u8}", "HLS \u5206\u7247\u4ee3\u7406\u515c\u5e95"],
@@ -72,7 +56,7 @@ function row(prefix, d) {
 }
 list.innerHTML = "<div class=\"api-group\">\u6e90\u7ad9\u76f4\u8fde\uff0c\u4e0d\u6d88\u8017 Worker \u989d\u5ea6</div>"
   + SOURCE_DOCS.map((d) => row(SRC, d)).join("")
-  + "<div class=\"api-group\">\u7ecf Worker\uff0c\u53ea\u6709\u64ad\u653e\u4e0e\u89e3\u5bc6</div>"
+  + "<div class=\"api-group\">Worker 接口</div>"
   + WORKER_DOCS.map((d) => row(WK, d)).join("");
 </script>
 </body>

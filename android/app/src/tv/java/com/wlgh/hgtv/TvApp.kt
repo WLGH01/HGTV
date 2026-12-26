@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,7 +40,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -125,7 +127,7 @@ private val TV_NAV = listOf(
     TvNavItem("漫剧", Icons.Filled.PlayArrow),
     TvNavItem("原创", Icons.Filled.Star),
     TvNavItem("排行榜", Icons.Filled.Star),
-    TvNavItem("专题", Icons.Filled.List),
+    TvNavItem("专题", Icons.AutoMirrored.Filled.List),
     TvNavItem("搜索", Icons.Filled.Search),
     TvNavItem("我的", Icons.Filled.Person),
     TvNavItem("设置", Icons.Filled.Settings)
@@ -225,7 +227,7 @@ internal fun Modifier.tvKey(onClick: () -> Unit): Modifier = this
             false
         }
     }
-    .pointerInput(Unit) { detectTapGestures { onClick() } }
+    .pointerInput(onClick) { detectTapGestures { onClick() } }
 
 @Composable
 private fun TvHome(
@@ -268,7 +270,8 @@ private fun TvHome(
     var topicsLoaded by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
-    LaunchedEffect(nav, rankType) {
+    var retry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(nav, rankType, retry) {
         error = null
         val needFetch = when (nav) {
             0 -> !homeLoaded
@@ -303,7 +306,8 @@ private fun TvHome(
                     homeOriginal = og.await()
                     topics = tp.await()
                     tags = tg.await()
-                    if (featured.isEmpty() && homeLatest.isEmpty() && homeOriginal.isEmpty()) {
+                    if (featured.isEmpty() && homeLatest.isEmpty() && homeOriginal.isEmpty() &&
+                        homeHot.isEmpty() && tags.isEmpty() && topics.isEmpty()) {
                         error = "首页内容加载失败，请检查网络后重试"
                     } else {
                         homeLoaded = true
@@ -372,8 +376,6 @@ private fun TvHome(
                     fontWeight = FontWeight.Black,
                     color = TextPrimary
                 )
-                Spacer(Modifier.width(12.dp))
-                Text("黄果原生 TV", color = Muted, fontSize = 12.sp)
             }
             Spacer(Modifier.height(12.dp))
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -381,7 +383,14 @@ private fun TvHome(
                     loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = Amber)
                     }
-                    error != null -> Text("加载失败：$error", color = Danger, fontSize = 15.sp)
+                    error != null -> Column(
+                        Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Text(error.orEmpty(), color = Danger, fontSize = 15.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        TvSmallButton("重新加载") { retry++ }
+                    }
                     nav == 0 -> TvHomeFeed(
                         featured, homeLatest, homeHot, homeOriginal, tags, topics, homeTrend,
                         { homeTrend = it }, onVideo, onTopic, onTag
@@ -439,19 +448,19 @@ private fun TvHomeFeed(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         contentPadding = PaddingValues(bottom = 18.dp)
     ) {
-        item { TvSection("精选推荐", featured, onVideo) }
-        item {
+        if (featured.isNotEmpty()) item { TvSection("精选推荐", featured, onVideo) }
+        if (latest.isNotEmpty() || hot.isNotEmpty()) item {
             Column {
-                TvTabRow(listOf("最近上新", "热播短剧"), trend, onTrend)
-                Spacer(Modifier.height(10.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    rowItemsIndexed(if (trend == 0) latest else hot) { _, video ->
-                        TvVideoCard(video, onVideo)
-                    }
+                val showHot = latest.isEmpty() || (trend == 1 && hot.isNotEmpty())
+                if (latest.isNotEmpty() && hot.isNotEmpty()) {
+                    TvTabRow(listOf("最近上新", "热播短剧"), trend, onTrend)
+                } else {
+                    Text(if (showHot) "热播短剧" else "最近上新", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 }
+                TvPosterRow(if (showHot) hot else latest, onVideo)
             }
         }
-        item { TvSection("黄果原创", original, onVideo) }
+        if (original.isNotEmpty()) item { TvSection("黄果原创", original, onVideo) }
         if (tags.isNotEmpty()) item { TvTagRow(tags, onTag) }
         if (topics.isNotEmpty()) item { TvTopicRow(topics, onTopic) }
     }
@@ -592,17 +601,18 @@ private fun TvVideoGrid(
         return
     }
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val columns = (maxWidth.value / 196f).toInt().coerceIn(3, 6)
+        val columns = (maxWidth.value / 166f).toInt().coerceIn(2, 10)
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
             modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 12.dp)
         ) {
             gridItemsIndexed(videos) { index, video ->
-                TvGridCard(
+                TvVideoCard(
                     video = video,
+                    modifier = Modifier.fillMaxWidth(),
                     rank = if (showRankBadge) index + 1 else null,
                     onVideo = onVideo
                 )
@@ -612,25 +622,25 @@ private fun TvVideoGrid(
 }
 
 @Composable
-private fun TvGridCard(
+private fun TvVideoCard(
     video: Video,
+    modifier: Modifier,
     rank: Int? = null,
     onVideo: (Video) -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.05f else 1f, label = "grid-card-scale")
+    val scale by animateFloatAsState(if (focused) 1.05f else 1f, label = "card-scale")
     val bringIntoView = remember { BringIntoViewRequester() }
     LaunchedEffect(focused) {
         if (focused) runCatching { bringIntoView.bringIntoView() }
     }
     Column(
-        Modifier
-            .fillMaxWidth()
+        modifier
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .bringIntoViewRequester(bringIntoView)
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .tvKey { onVideo(video) }
+            .focusable()
             .background(if (focused) PanelElevated else Panel, RoundedCornerShape(12.dp))
             .border(
                 if (focused) 3.dp else 1.dp,
@@ -639,7 +649,7 @@ private fun TvGridCard(
             )
             .padding(6.dp)
     ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(0.72f).clip(RoundedCornerShape(9.dp))) {
+        Box(Modifier.fillMaxWidth().aspectRatio(3f / 4f).clip(RoundedCornerShape(9.dp))) {
             CoverImage(video.cover, Modifier.fillMaxSize())
             Box(
                 Modifier
@@ -652,7 +662,7 @@ private fun TvGridCard(
                         )
                     )
             )
-            if (rank != null && rank <= 10) {
+            if (rank != null) {
                 val badgeBg = when (rank) {
                     1 -> Color(0xFFF5C518)
                     2 -> Color(0xFFD1D5DB)
@@ -687,7 +697,7 @@ private fun TvGridCard(
             }
             if (video.episodeCount > 0) {
                 Text(
-                    if (video.finished) "全${video.episodeCount}集" else "${video.episodeCount}集",
+                    if (video.finished) "全${video.episodeCount}集" else "更新至${video.episodeCount}集",
                     color = Color.White,
                     fontSize = 10.sp,
                     modifier = Modifier
@@ -700,13 +710,20 @@ private fun TvGridCard(
         Text(
             video.title,
             color = if (focused) Amber else TextPrimary,
-            fontSize = 13.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
+            lineHeight = 19.sp,
+            minLines = 2,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
-        if (video.remarks.isNotBlank()) {
-            Text(video.remarks, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val caption = when {
+            rank != null -> video.remarks.removePrefix("#$rank · ")
+            video.episodeCount == 0 -> video.remarks
+            else -> ""
+        }
+        if (caption.isNotBlank()) {
+            Text(caption, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -770,8 +787,8 @@ private fun TvRailItem(
             .bringIntoViewRequester(bringIntoView)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .onFocusChanged { focused = it.isFocused }
-            .focusable()
             .tvKey(onClick)
+            .focusable()
             .background(
                 when {
                     focused -> PanelElevated
@@ -781,8 +798,12 @@ private fun TvRailItem(
                 RoundedCornerShape(10.dp)
             )
             .border(
-                if (focused) 2.dp else if (selected) 1.dp else 0.dp,
-                if (focused) Amber else Amber.copy(alpha = 0.4f),
+                if (focused) 2.dp else 1.dp,
+                when {
+                    focused -> Amber
+                    selected -> Amber.copy(alpha = 0.4f)
+                    else -> Color.Transparent
+                },
                 RoundedCornerShape(10.dp)
             )
             .padding(horizontal = 10.dp, vertical = 9.dp),
@@ -809,83 +830,19 @@ private fun TvSection(title: String, videos: List<Video>, onVideo: (Video) -> Un
     if (videos.isEmpty()) return
     Column {
         Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-        Spacer(Modifier.height(8.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            rowItemsIndexed(videos) { _, video ->
-                TvVideoCard(video, onVideo)
-            }
-        }
+        TvPosterRow(videos, onVideo)
     }
 }
 
 @Composable
-private fun TvVideoCard(video: Video, onVideo: (Video) -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.06f else 1f, label = "card-scale")
-    val bringIntoView = remember { BringIntoViewRequester() }
-    LaunchedEffect(focused) {
-        if (focused) runCatching { bringIntoView.bringIntoView() }
-    }
-    Column(
-        Modifier
-            .width(156.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .bringIntoViewRequester(bringIntoView)
-            .onFocusChanged { focused = it.isFocused }
-            .focusable()
-            .tvKey { onVideo(video) }
-            .background(if (focused) PanelElevated else Panel, RoundedCornerShape(12.dp))
-            .border(if (focused) 3.dp else 1.dp, if (focused) Amber else BorderSubtle, RoundedCornerShape(12.dp))
-            .padding(6.dp)
+private fun TvPosterRow(videos: List<Video>, onVideo: (Video) -> Unit) {
+    // 缩放焦点框不参与布局，首尾两张海报也需要留出边距。
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 9.dp)
     ) {
-        Box(Modifier.fillMaxWidth().height(204.dp).clip(RoundedCornerShape(9.dp))) {
-            CoverImage(video.cover, Modifier.fillMaxSize())
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(42.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.74f))
-                        )
-                    )
-            )
-            if (video.score > 0) {
-                Text(
-                    "%.1f".format(video.score),
-                    color = Amber,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                )
-            }
-            if (video.episodeCount > 0) {
-                Text(
-                    if (video.finished) "全${video.episodeCount}集" else "${video.episodeCount}集",
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(horizontal = 6.dp, vertical = 5.dp)
-                )
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            video.title,
-            color = if (focused) Amber else TextPrimary,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        if (video.remarks.isNotBlank()) {
-            Text(video.remarks, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        rowItemsIndexed(videos) { _, video ->
+            TvVideoCard(video, Modifier.width(156.dp), onVideo = onVideo)
         }
     }
 }
@@ -915,8 +872,8 @@ private fun TvTopicRow(topics: List<Topic>, onTopic: (String, String) -> Unit) {
                     Modifier
                         .width(206.dp)
                         .onFocusChanged { focused = it.isFocused }
-                        .focusable()
                         .tvKey { onTopic(topic.slug, topic.title) }
+                        .focusable()
                         .background(if (focused) PanelElevated else Panel, RoundedCornerShape(12.dp))
                         .border(if (focused) 3.dp else 1.dp, if (focused) Amber else BorderSubtle, RoundedCornerShape(12.dp))
                         .padding(7.dp)
@@ -951,8 +908,8 @@ private fun TvTopics(topics: List<Topic>, onTopic: (String, String) -> Unit) {
                 Modifier
                     .fillMaxWidth()
                     .onFocusChanged { focused = it.isFocused }
-                    .focusable()
                     .tvKey { onTopic(topic.slug, topic.title) }
+                    .focusable()
                     .background(if (focused) PanelElevated else Panel, RoundedCornerShape(12.dp))
                     .border(if (focused) 3.dp else 1.dp, if (focused) Amber else BorderSubtle, RoundedCornerShape(12.dp))
                     .padding(12.dp),
@@ -995,7 +952,6 @@ private fun TvMine(
                             Modifier
                                 .width(164.dp)
                                 .onFocusChanged { focused = it.isFocused }
-                                .focusable()
                                 .tvKey {
                                     onVideo(
                                         Video(
@@ -1006,6 +962,7 @@ private fun TvMine(
                                         )
                                     )
                                 }
+                                .focusable()
                                 .background(if (focused) PanelElevated else Panel, RoundedCornerShape(12.dp))
                                 .border(if (focused) 3.dp else 1.dp, if (focused) Amber else BorderSubtle, RoundedCornerShape(12.dp))
                                 .padding(6.dp)
@@ -1039,7 +996,6 @@ private fun TvMine(
                             Modifier
                                 .width(164.dp)
                                 .onFocusChanged { focused = it.isFocused }
-                                .focusable()
                                 .tvKey {
                                     onVideo(
                                         Video(
@@ -1050,6 +1006,7 @@ private fun TvMine(
                                         )
                                     )
                                 }
+                                .focusable()
                                 .background(if (focused) PanelElevated else Panel, RoundedCornerShape(12.dp))
                                 .border(if (focused) 3.dp else 1.dp, if (focused) Amber else BorderSubtle, RoundedCornerShape(12.dp))
                                 .padding(6.dp)
@@ -1068,6 +1025,7 @@ private fun TvMine(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TvSettings(scale: Float, onScaleChange: (Float) -> Unit) {
     val options = listOf(
@@ -1081,16 +1039,18 @@ private fun TvSettings(scale: Float, onScaleChange: (Float) -> Unit) {
         Spacer(Modifier.height(8.dp))
         Text("调整整个 TV 界面的字号和控件大小，设置保存在本机。默认 120%。", color = Muted, fontSize = 13.sp)
         Spacer(Modifier.height(16.dp))
-        options.chunked(5).forEach { rowOptions ->
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                rowOptions.forEach { option ->
-                    TvSmallButton(
-                        "${(option * 100).toInt()}%",
-                        selected = kotlin.math.abs(scale - option) < 0.01f
-                    ) { onScaleChange(option) }
-                }
+        FlowRow(
+            modifier = Modifier.padding(horizontal = 4.dp),
+            maxItemsInEachRow = 5,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            options.forEach { option ->
+                TvSmallButton(
+                    "${(option * 100).toInt()}%",
+                    selected = kotlin.math.abs(scale - option) < 0.01f
+                ) { onScaleChange(option) }
             }
-            Spacer(Modifier.height(10.dp))
         }
         Spacer(Modifier.height(10.dp))
         Text("当前比例：${(scale * 100).toInt()}%", color = Amber, fontSize = 15.sp, fontWeight = FontWeight.Bold)
@@ -1363,8 +1323,8 @@ internal fun TvAction(
                 focused = it.isFocused
                 onFocus?.invoke(it.isFocused)
             }
-            .focusable()
             .tvKey(onClick)
+            .focusable()
             .background(if (primary) Amber else PanelElevated, RoundedCornerShape(10.dp))
             .border(
                 if (focused) 3.dp else 1.dp,
@@ -1404,8 +1364,8 @@ internal fun TvSmallButton(
             .bringIntoViewRequester(bringIntoView)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .onFocusChanged { focused = it.isFocused }
-            .focusable(enabled = enabled)
             .tvKey { if (enabled) onClick() }
+            .focusable(enabled = enabled)
             .background(
                 when {
                     focused -> Amber

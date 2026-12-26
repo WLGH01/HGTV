@@ -106,7 +106,7 @@ function mediaUrl(p) {
 function imgTag(url, alt, cls) {
   const real = mediaUrl(url);
   const ph = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="320"><rect width="240" height="320" fill="#1a1a1a"/><text x="120" y="165" fill="#555" font-size="15" text-anchor="middle">黄果</text></svg>'
+    '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="320"><rect width="240" height="320" fill="#1d202a"/><text x="120" y="165" fill="#747d91" font-size="24" font-weight="bold" text-anchor="middle">HG</text></svg>'
   );
   const klass = cls ? ' class="' + cls + '"' : '';
   const attr = real ? ' data-src="' + esc(real) + '"' : '';
@@ -388,12 +388,60 @@ function rankItem(it) {
   return o;
 }
 
+function renderHeader() {
+  const header = document.querySelector('.topbar');
+  if (!header) return;
+  const page = location.pathname.split('/').pop().replace(/\.html$/, '') || 'index';
+  const links = [
+    ['home', '首页'], ['index', '全部剧集'], ['ranks', '排行榜'], ['topics', '专辑专题'],
+    ['original', '黄果原创'], ['chigua', '黄果吃瓜'], ['blog', '博客'], ['api', '接口']
+  ];
+  header.innerHTML = `
+    <a class="brand" href="home.html"><span class="mark">HG</span>黄果解析</a>
+    <nav class="top-nav" aria-label="主导航">${links.map(([path, label]) =>
+      `<a href="${path}.html"${page === path ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
+    <form id="search" role="search" action="index.html">
+      <input type="search" name="q" id="keyword" aria-label="搜索剧名" placeholder="搜索剧名" autocomplete="off">
+      <button aria-label="搜索" title="搜索"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15.5 15.5 5 5"/></svg></button>
+    </form>`;
+  const active = header.querySelector('[aria-current]');
+  if (active) centerTab(active);
+  const nav = header.querySelector('.top-nav');
+  function showEdges() {
+    nav.classList.toggle('more-left', nav.scrollLeft > 1);
+    nav.classList.toggle('more-right', nav.scrollWidth - nav.clientWidth - nav.scrollLeft > 1);
+  }
+  nav.addEventListener('scroll', showEdges, { passive: true });
+  window.addEventListener('resize', showEdges);
+  showEdges();
+}
+
+function centerTab(tab) {
+  const row = tab.parentElement;
+  if (row.scrollWidth <= row.clientWidth) return;
+  row.scrollLeft += tab.getBoundingClientRect().left - row.getBoundingClientRect().left
+    + (tab.offsetWidth - row.clientWidth) / 2;
+}
+
+function cardLink(id) {
+  if (id.startsWith('topic_')) return 'topics.html?slug=' + encodeURIComponent(id.slice(6));
+  if (id.startsWith('post_')) return 'chigua.html?post=' + encodeURIComponent(id.slice(5));
+  return 'play.html?id=' + encodeURIComponent(id) + '&ep=1';
+}
+
 function cardHtml(x) {
-  const score = x.vod_score ? `<i class="score">${esc(String(x.vod_score))}</i>` : '';
-  const pic = x.vod_pic ? imgTag(x.vod_pic, x.vod_name) : '<span>黄果</span>';
-  return `<article class="card" data-id="${esc(x.vod_id)}">`
-    + `<div class="cover">${pic}${score}</div>`
-    + `<div class="card-body"><h3>${esc(x.vod_name)}</h3><p>${esc(x.vod_remarks || '黄果短剧')}</p></div></article>`;
+  const id = String(x.vod_id || '');
+  const score = Number(x.vod_score) > 0
+    ? `<span class="score"><span aria-hidden="true">★</span> ${esc(x.vod_score)}</span>` : '';
+  const pic = x.vod_pic ? imgTag(x.vod_pic, '') : '<span class="placeholder">HG</span>';
+  const parts = (x.vod_remarks || '').split(' · ');
+  const rank = /^#\d+$/.test(parts[0]) ? parts.shift().slice(1) : '';
+  if (score && /^\d+(\.\d+)?分$/.test(parts.at(-1))) parts.pop();
+  const label = rank ? `<span class="rank">#${rank}</span>` : '';
+  return `<a class="card" href="${esc(cardLink(id))}" title="${esc(x.vod_name)}">
+    <div class="cover">${pic}${label}${score}</div>
+    <div class="card-body"><h3>${esc(x.vod_name)}</h3><p>${esc(parts.join(' · '))}</p></div>
+  </a>`;
 }
 
 function gridHtml(list) {
@@ -431,7 +479,7 @@ async function hydrateCovers(root) {
   await Promise.all(Array.from({ length: 4 }, runner));
 }
 
-// 各页面直接用 insertAdjacentHTML 插卡片，不经过 fill，
+// 各页面直接用 insertAdjacentHTML 插卡片，
 // 所以用 MutationObserver 监听整篇文档，新卡片一出现就解封面。
 function bootCoverObserver() {
   if (typeof MutationObserver === 'undefined' || !document.body) return;
@@ -460,40 +508,90 @@ function bootCoverObserver() {
   hydrateCovers(document.body);
 }
 
-function bindCards(el) {
-  el.querySelectorAll('.card').forEach((c) => {
-    c.onclick = () => {
-      const id = c.dataset.id;
-      if (/^topic_/.test(id)) {
-        location.href = 'topics.html?slug=' + encodeURIComponent(id.replace('topic_', ''));
-      } else if (/^post_/.test(id)) {
-        // 吃瓜是图文文章，不能当视频详情去请求，否则 /api/videos/{postId} 返回 410
-        location.href = 'chigua.html?post=' + encodeURIComponent(id.replace('post_', ''));
-      } else {
-        location.href = 'play.html?id=' + encodeURIComponent(id) + '&ep=1';
-      }
-    };
-  });
-}
-
-function fill(el, list, empty) {
-  el.innerHTML = list && list.length ? gridHtml(list) : `<div class="empty">${esc(empty || '暂无内容')}</div>`;
-  bindCards(el);
-  hydrateCovers(el);
-}
-
 function chips(el, items, activeKey, onPick) {
-  el.innerHTML = (items || []).map((i) => `<button class="${i.v === activeKey ? 'active' : ''}" data-v="${esc(i.v)}">${esc(i.n)}</button>`).join('');
-  el.querySelectorAll('button').forEach((b) => {
-    b.onclick = () => {
-      el.querySelectorAll('button').forEach((x) => x.classList.remove('active'));
-      b.classList.add('active');
-      onPick(b.dataset.v);
+  el.innerHTML = items.map(i =>
+    `<button aria-pressed="${i.v === activeKey}" data-v="${esc(i.v)}">${esc(i.n)}</button>`).join('');
+  const active = el.querySelector('[aria-pressed=true]');
+  if (active) centerTab(active);
+  el.querySelectorAll('button').forEach(button => {
+    button.onclick = () => {
+      el.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b === button));
+      centerTab(button);
+      onPick(button.dataset.v);
     };
   });
 }
 
 function setStatus(el, t) { if (el) el.textContent = t || ''; }
+
+function showRetry(el, message, retry) {
+  el.textContent = message;
+  const button = document.createElement('button');
+  button.className = 'retry';
+  button.textContent = '重新加载';
+  button.onclick = retry;
+  el.append(button);
+}
+
+// 分类、榜单、专题等共用分页。每次切换筛选条件只让最后一次请求更新界面。
+function createCatalog(fetchPage, { unit = '部', auto = true, empty = '暂无内容' } = {}) {
+  const grid = document.querySelector('#grid');
+  const status = document.querySelector('#status');
+  const more = document.querySelector('#load-more');
+  let token = 0, page = 0, pages = 1, loading = false, failed = false;
+  async function load(reset = false) {
+    if (!reset && (loading || page >= pages)) return;
+    const request = ++token;
+    loading = true;
+    failed = false;
+    if (reset) {
+      page = 0;
+      pages = 1;
+      grid.replaceChildren();
+      setStatus(status, '加载中…');
+    }
+    grid.setAttribute('aria-busy', 'true');
+    more.textContent = reset ? '' : '加载中…';
+    try {
+      const data = await fetchPage(page + 1);
+      if (request !== token) return;
+      const list = data.list || [];
+      const html = gridHtml(list);
+      page = Number(data.page) || page + 1;
+      pages = list.length ? Number(data.pagecount) || 1 : page;
+      grid.insertAdjacentHTML('beforeend', html);
+      const count = grid.childElementCount;
+      if (!count) {
+        grid.innerHTML = `<div class="empty">${esc(empty)}</div>`;
+        setStatus(status, '');
+        pages = page;
+        return;
+      }
+      const total = data.total && data.total > count ? ' / ' + data.total : '';
+      setStatus(status, `已显示 ${count}${total} ${unit}${pages > 1 ? ' · 第 ' + page + '/' + pages + ' 页' : ''}`);
+      if (page >= pages) {
+        more.textContent = pages > 1 ? '已加载全部内容' : '';
+      } else {
+        more.innerHTML = '<button id="more">加载更多</button>';
+        more.firstChild.onclick = () => load();
+      }
+    } catch {
+      if (request !== token) return;
+      failed = true;
+      if (!page) setStatus(status, '');
+      showRetry(more, '加载失败，请检查网络后重试。', () => load(!page));
+    } finally {
+      if (request === token) {
+        loading = false;
+        grid.removeAttribute('aria-busy');
+      }
+    }
+  }
+  if (auto) window.addEventListener('scroll', () => {
+    if (!failed && window.innerHeight + window.scrollY >= document.body.offsetHeight - 700) load();
+  }, { passive: true });
+  return () => load(true);
+}
 
 const CATS_FALLBACK = [
   { type_id: 'ai-duanju', type_name: 'AI成人短剧' },
@@ -687,6 +785,7 @@ async function getPlay(id, ep) {
 
 // 页面就绪即开始监听新卡片并解封面
 if (typeof document !== "undefined") {
+  renderHeader();
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bootCoverObserver);
   else bootCoverObserver();
 }

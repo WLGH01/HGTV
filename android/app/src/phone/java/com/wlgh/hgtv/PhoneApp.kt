@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,6 +33,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -41,7 +44,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -58,6 +61,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key as compositionKey
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +75,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -118,7 +123,7 @@ private val PHONE_NAV = listOf(
     PhoneNavItem("首页", Icons.Filled.Home),
     PhoneNavItem("片库", Icons.Filled.PlayArrow),
     PhoneNavItem("排行", Icons.Filled.Star),
-    PhoneNavItem("发现", Icons.Filled.List),
+    PhoneNavItem("发现", Icons.AutoMirrored.Filled.List),
     PhoneNavItem("我的", Icons.Filled.Person)
 )
 
@@ -205,7 +210,7 @@ private fun PhoneHome(
                 .fillMaxWidth()
                 .background(Bg)
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -221,26 +226,29 @@ private fun PhoneHome(
                 text = if (selectedTab == 0) "黄果解析" else PHONE_NAV[selectedTab].label,
                 color = TextPrimary,
                 fontSize = 19.sp,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
-            Spacer(Modifier.weight(1f))
             Row(
                 Modifier
                     .clip(RoundedCornerShape(20.dp))
                     .background(PanelElevated)
                     .border(1.dp, BorderSubtle, RoundedCornerShape(20.dp))
                     .clickable(onClick = onSearch)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .heightIn(min = 40.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Icon(
                     Icons.Filled.Search,
-                    contentDescription = "搜索",
+                    contentDescription = null,
                     tint = Muted,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(18.dp)
                 )
-                Text("搜索剧名", color = Muted, fontSize = 12.sp)
+                Text("搜索剧名", color = Muted, fontSize = 13.sp)
             }
         }
 
@@ -272,7 +280,7 @@ private fun PhoneHome(
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable { onSelectTab(index) }
+                        .selectable(active, role = Role.Tab) { onSelectTab(index) }
                         .padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -285,7 +293,7 @@ private fun PhoneHome(
                     ) {
                         Icon(
                             item.icon,
-                            contentDescription = item.label,
+                            contentDescription = null,
                             tint = if (active) Amber else Muted,
                             modifier = Modifier.size(20.dp)
                         )
@@ -357,7 +365,8 @@ private fun HomeFeed(
             topics = tp.await()
             tags = tg.await()
         }
-        if (featured.isEmpty() && latest.isEmpty() && original.isEmpty()) {
+        if (featured.isEmpty() && latest.isEmpty() && original.isEmpty() &&
+            hot.isEmpty() && tags.isEmpty() && topics.isEmpty()) {
             error = "首页内容加载失败，请检查网络连接"
         }
         loading = false
@@ -370,7 +379,7 @@ private fun HomeFeed(
         return
     }
 
-    if (error != null && featured.isEmpty() && latest.isEmpty()) {
+    if (error != null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(error!!, color = Danger, fontSize = 14.sp)
@@ -385,7 +394,10 @@ private fun HomeFeed(
         return
     }
 
-    val spotlight = featured.firstOrNull() ?: hot.firstOrNull()
+    val spotlight = featured.firstOrNull() ?: hot.firstOrNull() ?: latest.firstOrNull()
+    val sections = listOf(
+        "精选推荐" to featured, "最近上新" to latest, "黄果原创" to original, "热播短剧" to hot
+    )
 
     LazyColumn(
         contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp),
@@ -397,10 +409,10 @@ private fun HomeFeed(
                 SpotlightHeroCard(spotlight, onClick = { onVideo(spotlight) })
             }
         }
-        item { HomeVideoSection("精选推荐", featured, onVideo) }
-        item { HomeVideoSection("最近上新", latest, onVideo) }
-        item { HomeVideoSection("黄果原创", original, onVideo) }
-        item { HomeVideoSection("热播短剧", hot, onVideo) }
+        sections.forEach { (title, videos) ->
+            val rest = videos.filterNot { it.id == spotlight?.id }
+            if (rest.isNotEmpty()) item { HomeVideoSection(title, rest, onVideo) }
+        }
         if (tags.isNotEmpty()) {
             item {
                 Column {
@@ -469,14 +481,14 @@ private fun SpotlightHeroCard(video: Video, onClick: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .height(152.dp)
+            .heightIn(min = 152.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(Panel)
             .border(1.dp, BorderSubtle, RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
-            Modifier.fillMaxSize().padding(12.dp),
+            Modifier.fillMaxWidth().padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             CoverImage(
@@ -522,9 +534,9 @@ private fun SpotlightHeroCard(video: Video, onClick: () -> Unit) {
                 )
                 if (video.remarks.isNotBlank()) {
                     Spacer(Modifier.height(4.dp))
-                    Text(video.remarks, color = Muted, fontSize = 12.sp, maxLines = 1)
+                    Text(video.remarks, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.height(10.dp))
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(16.dp))
@@ -540,7 +552,7 @@ private fun SpotlightHeroCard(video: Video, onClick: () -> Unit) {
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text("立即观看", color = Amber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("查看详情", color = Amber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -599,7 +611,7 @@ private fun LibraryHub(
     val channels = listOf("短剧", "漫剧", "原创", "专题")
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             channels.forEachIndexed { idx, label ->
@@ -623,7 +635,7 @@ private fun CommunityHub(onPost: (String) -> Unit) {
     var tab by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             PhoneChip("吃瓜", tab == 0) { tab = 0 }
@@ -654,7 +666,7 @@ private fun PhoneCategoryPage(route: String, onVideo: (Video) -> Unit) {
         onVideo = onVideo,
         header = {
             Row(
-                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 labels.forEachIndexed { index, label ->
@@ -676,7 +688,7 @@ private fun PhoneOriginalPage(onVideo: (Video) -> Unit) {
         onVideo = onVideo,
         header = {
             Row(
-                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 labels.forEachIndexed { index, label ->
@@ -703,7 +715,7 @@ private fun SubFilterChip(text: String, selected: Boolean, onClick: () -> Unit) 
                 RoundedCornerShape(14.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 5.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     )
 }
 
@@ -718,7 +730,7 @@ private fun RankFeed(onVideo: (Video) -> Unit) {
         showRankBadge = true,
         header = {
             Row(
-                Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 types.forEach { (label, value) ->
@@ -736,7 +748,8 @@ private fun PagedVideoGrid(
     onVideo: (Video) -> Unit,
     showRankBadge: Boolean = false,
     header: @Composable () -> Unit = {}
-) {
+) = compositionKey(key) {
+    // 切换筛选时同时重置滚动位置，并取消旧列表的分页请求。
     val items = remember { mutableStateListOf<Video>() }
     var page by remember { mutableIntStateOf(0) }
     var pages by remember { mutableIntStateOf(1) }
@@ -790,11 +803,11 @@ private fun PagedVideoGrid(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = Amber)
             }
-            return
+            return@Column
         }
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 108.dp),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            columns = GridCells.Adaptive(minSize = 100.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.fillMaxWidth().weight(1f)
@@ -922,7 +935,8 @@ private fun PosterCard(
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 2,
-            lineHeight = 17.sp,
+            minLines = 2,
+            lineHeight = 18.sp,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -1350,7 +1364,7 @@ private fun PhoneSearch(
         }
 
         if (submitted.isBlank()) {
-            Column(Modifier.fillMaxSize().padding(16.dp)) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
                 if (hotTags.isNotEmpty()) {
                     Text("热门标签", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(10.dp))
@@ -1616,7 +1630,7 @@ private fun PhoneDetail(
                                 contentColor = Color.Black
                             ),
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).height(46.dp)
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(6.dp))
@@ -1630,7 +1644,7 @@ private fun PhoneDetail(
                         }
                         Box(
                             Modifier
-                                .size(46.dp)
+                                .size(48.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(if (favorite) AmberSoft else PanelElevated)
                                 .border(
@@ -1643,7 +1657,7 @@ private fun PhoneDetail(
                         ) {
                             Icon(
                                 if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                contentDescription = "收藏",
+                                contentDescription = if (favorite) "取消收藏" else "收藏",
                                 tint = if (favorite) Amber else TextPrimary,
                                 modifier = Modifier.size(22.dp)
                             )

@@ -37,7 +37,8 @@
 ### 网页版（web/）
 
 - 新增 `home.html` 首页分区、`original.html` 黄果原创、`tag.html` 标签筛选、`blog.html` 博客
-- 播放页新增「猜你喜欢」
+- 全站共用导航与搜索，窄屏可横向滑动。首页各分区独立加载，可单独重试。
+- 播放页宽屏并排显示播放器和选集，窄屏可展开全部剧集。进度条获得焦点后用左右键跳转 5 秒。
 - 导航统一为：首页 / 全部剧集 / 排行榜 / 专题 / 黄果原创 / 吃瓜 / 博客 / 接口
 
 ### 共用能力
@@ -94,7 +95,7 @@ android/app/build/outputs/apk/tv/debug/app-tv-debug.apk
 2. 使用有工作流写权限的账号，将 [.github/scripts/android.yml.example](.github/scripts/android.yml.example) 替换到 `.github/workflows/android.yml`，连同源码合并到 main。现有工作流只发布 APK。新版工作流以 1000 加运行序号生成版本号，根据 Gradle 输出生成清单。只有 main 首次运行且配置固定签名时才更新滚动发布，重跑只生成构建产物。
 3. 在 `web/` 运行 `npx wrangler deploy` 部署 Worker。客户端更新独立于 Worker。首次发布后从 GitHub 手动安装对应的固定签名版，后续版本即可应用内更新。
 
-在仓库根目录运行 `node --test .github/scripts/updates.test.mjs`（Node 22）验证清单生成和 Worker 接口。
+在仓库根目录运行 `node --test .github/scripts/updates.test.mjs .github/scripts/web.test.mjs`（Node 22）验证清单生成、Worker 接口、网页卡片跳转及筛选分页。
 
 ## 说明
 

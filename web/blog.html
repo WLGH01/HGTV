@@ -4,47 +4,16 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>博客 · 黄果解析</title>
-<link rel="stylesheet" href="style.css?v=20261123d">
-<style>
-.blog-list{display:flex;flex-direction:column;gap:18px;padding:10px 0 40px}
-.blog-card{display:flex;gap:16px;cursor:pointer;border-bottom:1px solid var(--line);padding-bottom:18px}
-.blog-card .thumb{flex:0 0 220px;aspect-ratio:16/9;overflow:hidden;background:#dedbd4}
-.blog-card .thumb img{width:100%;height:100%;object-fit:cover}
-.blog-card h3{margin:0 0 8px;font-size:18px;line-height:1.5}
-.blog-card .meta{color:var(--muted);font-size:12px;margin-bottom:8px}
-.blog-card p{margin:0;color:#555;font-size:13px;line-height:1.7}
-.article{max-width:860px;margin:0 auto;padding:10px 0 60px}
-.article h1{font-size:28px;line-height:1.4}
-.article .meta{color:var(--muted);font-size:13px;margin:8px 0 20px}
-.article-content{font-size:16px;line-height:1.9;color:#222}
-.article-content img{max-width:100%;height:auto;display:block;margin:16px auto}
-@media(max-width:700px){.blog-card{flex-direction:column}.blog-card .thumb{flex:auto;width:100%}}
-</style>
+<link rel="stylesheet" href="style.css?v=20261226">
 </head>
 <body>
-<header class="topbar">
-  <div class="brand"><a class="mark" href="home.html">黄</a><div><a class="home-link" href="home.html"><strong>黄果解析</strong></a><small>博客</small></div></div>
-  <nav class="top-nav">
-    <a href="home.html">首页</a>
-    <a href="index.html">全部剧集</a>
-    <a href="ranks.html">排行榜</a>
-    <a href="topics.html">专辑专题</a>
-    <a href="original.html">黄果原创</a>
-    <a href="chigua.html">黄果吃瓜</a>
-    <a class="active" href="blog.html">博客</a>
-    <a href="api.html">接口</a>
-  </nav>
-</header>
+<header class="topbar"></header>
+<script src="app.js?v=20261226"></script>
 
 <main>
   <section id="list-wrap">
-    <section class="hero compact">
-      <div class="eyebrow">BLOG</div>
-      <h1>博客</h1>
-      <p>黑料吃瓜、短剧剧评与最新文章。</p>
-    </section>
     <section class="panel">
-      <div id="status" class="status">加载中…</div>
+      <div class="panel-head"><h1>博客</h1><div id="status" role="status" class="status">加载中…</div></div>
       <div id="list" class="blog-list"></div>
       <div class="load-more" id="load-more"></div>
     </section>
@@ -57,9 +26,8 @@
   </section>
 </main>
 
-<footer>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
+<footer><a href="https://huangguoai.com" target="_blank" rel="noreferrer">官方站 ↗</a>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
 
-<script src="app.js?v=20261123d"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
@@ -81,18 +49,18 @@ async function loadList(reset) {
     STATE.page = next;
     if (reset) $('#list').innerHTML = '';
     $('#list').insertAdjacentHTML('beforeend', list.map((p) => `
-      <article class="blog-card" data-id="${esc(p.id)}">
-        <div class="thumb">${p.cover ? imgTag(p.cover, p.title) : ''}</div>
+      <a class="blog-card" href="blog.html?id=${encodeURIComponent(p.id)}">
+        <div class="thumb">${p.cover ? imgTag(p.cover, '') : ''}</div>
         <div>
           <h3>${esc(p.title)}</h3>
           <div class="meta">${esc(p.author || '')}${p.author && p.date ? ' · ' : ''}${esc(p.date || '')}</div>
           <p>${esc(p.intro || '')}</p>
         </div>
-      </article>`).join(''));
-    $('#list').querySelectorAll('.blog-card').forEach((card) => {
-      card.onclick = () => { location.href = 'blog.html?id=' + encodeURIComponent(card.dataset.id); };
-    });
-    hydrateCovers($('#list'));
+      </a>`).join(''));
+    if (!$('#list').childElementCount) {
+      setStatus($('#status'), '暂无文章');
+      return;
+    }
     setStatus($('#status'), `共 ${$('#list').querySelectorAll('.blog-card').length} 篇 · 第 ${STATE.page}/${STATE.pages} 页`);
     $('#load-more').innerHTML = STATE.page >= STATE.pages
       ? '<div class="done">已加载全部内容</div>'
@@ -100,7 +68,8 @@ async function loadList(reset) {
     const more = $('#more');
     if (more) more.onclick = () => loadList(false);
   } catch (e) {
-    setStatus($('#status'), '加载失败：' + e.message);
+    showRetry($('#load-more'), '加载失败。', () => loadList(reset));
+    setStatus($('#status'), '');
   } finally {
     STATE.loading = false;
   }
@@ -129,7 +98,7 @@ function sanitizeArticle(html) {
 async function loadDetail(id) {
   $('#list-wrap').style.display = 'none';
   $('#detail-wrap').style.display = '';
-  setStatus($('#status'), '加载中…');
+  setStatus($('#article'), '加载中…');
   try {
     const d = await api('/post/' + encodeURIComponent(id));
     const p = (d.list || [])[0];
@@ -142,7 +111,7 @@ async function loadDetail(id) {
       <div class="article-content">${sanitizeArticle(p.vod_content)}</div>`;
     hydrateCovers($('#article'));
   } catch (e) {
-    $('#article').innerHTML = '<div class="error">加载失败：' + esc(e.message) + '</div>';
+    showRetry($('#article'), '加载失败。', () => loadDetail(id));
   }
 }
 

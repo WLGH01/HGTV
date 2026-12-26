@@ -623,51 +623,78 @@ async function updateInfo() {
 function updatePage() {
   return new Response(`<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>HGTV · 更新管理</title>
+<title>应用更新 · HGTV</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#0b0c10;color:#f2f4f8;font:16px/1.6 system-ui}
-main{max-width:840px;margin:9vh auto;padding:24px}strong{color:#f5c518;letter-spacing:3px}
-h1{margin:10px 0 0;font-size:32px}p,code{color:#abb3c5}
-section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(285px,100%),1fr));gap:16px;margin:28px 0}
-article{padding:24px;background:#161922;border:1px solid #2d3340;border-radius:16px}
-h2{margin:0;font-size:21px}code{display:block;font-size:13px;overflow-wrap:anywhere;margin:16px 0}
-a,button{display:inline-block;font:inherit;font-weight:600;border:0;border-radius:10px;padding:10px 18px;background:#f5c518;color:#18191d;text-decoration:none;cursor:pointer}
-button{background:#292f3c;color:white}button:disabled{opacity:.55}footer a{background:none;color:#abb3c5;padding-left:0}
-</style><main><strong>HGTV</strong><h1>应用更新</h1>
-<p id="status" role="status">正在检查版本…</p><button id="check">重新检查</button>
-<section></section><footer><a href="https://github.com/WLGH01/HGTV/releases/tag/latest">查看 GitHub 发布记录 ↗</a></footer></main>
+*{box-sizing:border-box}
+body{margin:0;background:#0c0e13;color:#f3f5fa;font:15px/1.6 system-ui,sans-serif}
+main{max-width:900px;margin:clamp(24px,8vh,90px) auto;padding:0 clamp(16px,4vw,32px)}
+header,h2{display:flex;align-items:center;gap:12px}
+strong{background:#f5c518;color:#101219;padding:3px 8px;border-radius:8px;font-size:15px}
+h1{font-size:clamp(20px,4vw,28px);margin:0 auto 0 0}
+p,code,summary,footer a{color:#abb3c5}
+#status{margin:14px 0 22px;overflow-wrap:anywhere}
+#status.warn{color:#ffce81}
+section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));align-items:start;gap:16px}
+article{padding:22px;background:#161922;border:1px solid #2d3340;border-radius:16px}
+h2{margin:0;font-size:19px}
+h2::before{content:"";width:14px;height:22px;border:2px solid #f5c518;border-radius:4px}
+.tv h2::before{width:26px;height:16px;box-shadow:0 8px 0 -7px #f5c518}
+article p{font-size:14px;overflow-wrap:anywhere;margin:10px 0 18px}
+summary{cursor:pointer;font-size:13px;margin-top:14px}
+code{display:block;background:#101219;border-radius:6px;padding:10px;margin-top:8px;font-size:13px;overflow-wrap:anywhere;user-select:all}
+article a,button{display:block;text-align:center;font:inherit;font-weight:600;border:0;border-radius:10px;padding:11px 14px;background:#f5c518;color:#101219;text-decoration:none;cursor:pointer}
+button{background:#292f3c;color:white;font-size:14px}
+button:disabled{opacity:.55}
+button:hover,article a:hover{filter:brightness(1.12)}
+:focus-visible{outline:2px solid white;outline-offset:4px}
+footer a{display:inline-block;margin:22px 0;text-decoration:none;font-size:14px}
+@media(max-width:540px){main{margin-top:24px}article{padding:16px}header{gap:8px}button{padding:10px}}
+</style>
+<main>
+<header><strong>HGTV</strong><h1>应用更新</h1><button id="check">重新检查</button></header>
+<p id="status" role="status">正在检查版本…</p>
+<section aria-label="安装包"></section>
+<footer><a href="https://github.com/WLGH01/HGTV/releases/tag/latest">查看 GitHub 发布记录 ↗</a></footer>
+</main>
 <script>
-const btn=document.querySelector('button'),info=document.querySelector('#status'),grid=document.querySelector('section');
+const btn=document.querySelector('#check'),info=document.querySelector('#status'),grid=document.querySelector('section');
 function add(parent,tag,label){
   const el=document.createElement(tag);el.textContent=label;parent.append(el);return el
 }
+function renderPackage({device,size,sha256,url}){
+  const card=add(grid,'article','');
+  card.className=device;
+  const label=device==='tv'?'Android TV 版':'Android 手机版';
+  add(card,'h2',label);
+  add(card,'p','HGTV-'+device+'-debug.apk'+(size?' · '+(size/1048576).toFixed(1)+' MB':''));
+  const link=add(card,'a',sha256?'下载 APK':'下载现有 APK');
+  link.href=url;
+  link.setAttribute('aria-label','下载 '+label+' APK');
+  if(sha256){
+    const details=add(card,'details','');
+    add(details,'summary','SHA-256 校验值');
+    add(details,'code',sha256);
+  }
+}
 async function refresh(){
-  btn.disabled=true;grid.replaceChildren();info.textContent='正在检查版本…';
+  btn.disabled=true;grid.replaceChildren();info.className="";info.textContent='正在检查版本…';
   try{
     const res=await fetch('/api/updates',{cache:'no-store'});
     const data=await res.json();
     if(!res.ok){
-      info.textContent=data.error;
+      info.className='warn';
+      info.textContent=data.error || '检查失败，请稍后重试';
       if(data.error==='尚未发布更新清单'){
         info.textContent+='，以下为现有发布包，版本和校验值未知。';
         for(const device of ['phone','tv']){
-          const card=add(grid,'article','');
-          add(card,'h2',device==='tv'?'Android TV 版':'Android 手机版');
-          add(card,'p','GitHub · latest');
-          add(card,'a','下载现有 APK').href='${RELEASE_ROOT}HGTV-'+device+'-debug.apk';
+          renderPackage({device,url:'${RELEASE_ROOT}HGTV-'+device+'-debug.apk'});
         }
       }
       return
     }
     info.textContent='最新版本 '+data.versionName+' · 构建号 '+data.versionCode;
-    for(const pkg of data.packages){
-      const card=add(grid,'article','');
-      add(card,'h2',pkg.device==='tv'?'Android TV 版':'Android 手机版');
-      add(card,'p',(pkg.size/1048576).toFixed(1)+' MB');
-      add(card,'code','SHA-256  '+pkg.sha256);
-      add(card,'a','下载 APK').href=pkg.url;
-    }
-  }catch{info.textContent='检查失败，请稍后重试'}finally{btn.disabled=false}
+    data.packages.forEach(renderPackage);
+  }catch{info.className='warn';info.textContent='检查失败，请稍后重试'}finally{btn.disabled=false}
 }
 btn.onclick=refresh;refresh();
 </script></html>`, { headers: { 'Content-Type': 'text/html;charset=utf-8', 'Cache-Control': 'no-store' } });

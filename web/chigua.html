@@ -4,90 +4,29 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>黄果吃瓜 · 黄果解析</title>
-<link rel="stylesheet" href="style.css?v=20261123d">
-<style>
-.post-detail{max-width:820px;margin:0 auto;padding:8px 4px 40px;line-height:1.85}
-.post-detail h2{margin:12px 0 8px;font-size:24px}
-.post-back{display:inline-block;margin-bottom:10px;text-decoration:none;opacity:.75}
-.post-meta{opacity:.6;font-size:13px;margin-bottom:16px}
-.post-cover img{width:100%;max-height:420px;object-fit:cover;border-radius:10px;margin-bottom:16px}
-.post-content img{max-width:100%;height:auto;border-radius:8px;display:block;margin:14px auto}
-.post-content p{margin:12px 0}
-.post-content{word-break:break-word}
-.post-src{margin-top:24px;font-size:13px;opacity:.8}
-</style>
+<link rel="stylesheet" href="style.css?v=20261226">
 </head>
 <body>
-<header class="topbar">
-  <div class="brand"><a class="mark" href="index.html">黄</a><div><a class="home-link" href="index.html"><strong>黄果解析</strong></a><small>黄果吃瓜</small></div></div>
-  <nav class="top-nav">
-    
-    <a href="home.html">首页</a><a href="index.html">全部剧集</a>
-    <a href="ranks.html">排行榜</a>
-    <a href="topics.html">专辑专题</a>
-    <a href="original.html">黄果原创</a>
-    <a class="active" href="chigua.html">黄果吃瓜</a>
-    <a href="blog.html">博客</a>
-    <a href="api.html">接口</a>
-    <a href="https://huangguoai.com" target="_blank" rel="noreferrer">官方站 ↗</a>
-  </nav>
-</header>
+<header class="topbar"></header>
+<script src="app.js?v=20261226"></script>
 
 <main>
-  <section class="hero compact">
-    <div class="eyebrow">CHIGUA · 黄果吃瓜</div>
-    <h1>吃瓜</h1>
-    <p>吃瓜图文与视频，每页 50 条。</p>
-  </section>
-
-  <section class="panel" id="sec-chigua">
+  <section class="panel catalog">
     <div class="panel-head">
-      <div><span class="section-label">CHIGUA</span><h2 id="heading">全部吃瓜</h2></div>
-      <div class="chips" id="chigua-tabs"></div>
+      <h1 id="heading">黄果吃瓜</h1>
+      <div id="status" class="status" role="status">加载中…</div>
     </div>
-    <div id="status" class="status">加载中…</div>
-    <section id="grid" class="grid"></section>
-    <div class="load-more" id="load-more"></div>
+    <div class="filters"><div class="chips" id="chigua-tabs"></div></div>
+    <div id="grid" class="grid"></div>
+    <div class="load-more" id="load-more" role="status"></div>
   </section>
 </main>
 
-<footer>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
+<footer><a href="https://huangguoai.com" target="_blank" rel="noreferrer">官方站 ↗</a>内容来自公开站点，仅作技术演示。请遵守当地法律法规与版权规则。</footer>
 
-<script src="app.js?v=20261123d"></script>
 <script>
-const $ = (s) => document.querySelector(s);
-const POST_ID = new URLSearchParams(location.search).get('post') || '';
-const STATE = { cate: 'all', page: 0, pages: 1, total: 0, loading: false };
-const LABEL = { all: '全部吃瓜', remen: '热门吃瓜', yuanchuang: 'AI原创' };
-
-async function loadPage(reset) {
-  if (STATE.loading) return;
-  if (!reset && STATE.page >= STATE.pages) return;
-  STATE.loading = true;
-  const grid = $('#grid');
-  setStatus($('#status'), '加载中…');
-  try {
-    const next = reset ? 1 : STATE.page + 1;
-    const d = await api('/chigua?cate=' + STATE.cate + '&page=' + next + '&size=' + PAGE_SIZE);
-    const list = d.list || [];
-    STATE.page = d.page || next;
-    STATE.pages = d.pagecount || 1;
-    STATE.total = d.total || list.length;
-    if (reset) grid.innerHTML = '';
-    grid.insertAdjacentHTML('beforeend', gridHtml(list));
-    bindCards(grid);
-    setStatus($('#status'), `已显示 ${grid.querySelectorAll('.card').length} 条 · 第 ${STATE.page}/${STATE.pages} 页`);
-    $('#load-more').innerHTML = STATE.page >= STATE.pages ? '<div class="done">已加载全部内容</div>' : '<button id="more">加载更多（50 条）</button>';
-    const more = $('#more');
-    if (more) more.onclick = () => loadPage(false);
-  } catch (e) {
-    setStatus($('#status'), '加载失败，请稍后重试。');
-  } finally {
-    STATE.loading = false;
-  }
-}
-function reset() { STATE.page = 0; STATE.pages = 1; loadPage(true); }
-
+const $ = s => document.querySelector(s);
+const POST_ID = new URLSearchParams(location.search).get('post');
 // 吃瓜正文：源站返回 HTML，图片同样是 AES 密文。
 // 清洗掉脚本/事件属性，再把 img 改成 data-src 交给 app.js 解密。
 function sanitizeContent(html) {
@@ -114,7 +53,7 @@ function sanitizeContent(html) {
 }
 
 async function renderPost(id) {
-  $('#chigua-tabs').innerHTML = '';
+  $('.filters').hidden = true;
   $('#load-more').innerHTML = '';
   $('#heading').textContent = '吃瓜详情';
   setStatus($('#status'), '正在加载吃瓜详情…');
@@ -136,21 +75,16 @@ async function renderPost(id) {
     setStatus($('#status'), '');
     hydrateCovers($('#grid'));
   } catch (e) {
-    setStatus($('#status'), '吃瓜详情读取失败：' + String(e.message || e));
+    showRetry($('#status'), '详情加载失败。', () => renderPost(id));
   }
 }
-
-window.addEventListener('scroll', () => {
-  if (POST_ID) return;
-  if (STATE.loading || STATE.page >= STATE.pages) return;
-  if (window.innerHeight + window.scrollY >= document.body.offsetHeight - 700) loadPage(false);
-});
-
 if (POST_ID) {
   renderPost(POST_ID);
 } else {
-  chips($('#chigua-tabs'), CHIGUA_TABS, STATE.cate, (v) => { STATE.cate = v; $('#heading').textContent = LABEL[v] || v; reset(); });
-  reset();
+  let category = 'all';
+  const reload = createCatalog(page => api('/chigua?cate=' + category + '&page=' + page + '&size=' + PAGE_SIZE), { unit: '条' });
+  chips($('#chigua-tabs'), CHIGUA_TABS, category, value => { category = value; reload(); });
+  reload();
 }
 </script>
 </body>

@@ -724,8 +724,8 @@ private fun TvSpeedDrawer(
                         .fillMaxWidth()
                         .then(if (isFocusTarget) Modifier.focusRequester(activeFocus) else Modifier)
                         .onFocusChanged { focused = it.isFocused }
-                        .focusable()
                         .tvKey { onSelect(value) }
+                        .focusable()
                         .clip(RoundedCornerShape(10.dp))
                         .background(
                             when {
@@ -833,8 +833,8 @@ private fun TvEpisodeDrawer(
                         .height(46.dp)
                         .then(if (isFirstTarget) Modifier.focusRequester(targetFocus) else Modifier)
                         .onFocusChanged { focused = it.isFocused }
-                        .focusable()
                         .tvKey { onSelect(episode.num) }
+                        .focusable()
                         .clip(RoundedCornerShape(10.dp))
                         .background(
                             when {
