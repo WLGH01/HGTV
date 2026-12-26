@@ -8,6 +8,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -91,6 +94,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wlgh.hgtv.data.Api
@@ -440,6 +444,9 @@ private fun pickFeatured(vararg lists: List<Video>): List<Video> {
     return if (high.size >= 8) high else merged
 }
 
+// 默认实现只将越界的内容滚入视口，避免 TV 在同一行换焦点时重复纵向对齐。
+internal object HomeVerticalScrollSpec : BringIntoViewSpec
+
 @Composable
 private fun TvHomeFeed(
     featured: List<Video>,
@@ -454,26 +461,33 @@ private fun TvHomeFeed(
     onTopic: (String, String) -> Unit,
     onTag: (String, String) -> Unit
 ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        contentPadding = PaddingValues(bottom = 18.dp)
-    ) {
-        if (featured.isNotEmpty()) item { TvSection("精选推荐", featured, onVideo) }
-        if (latest.isNotEmpty() || hot.isNotEmpty()) item {
-            Column {
-                val showHot = latest.isEmpty() || (trend == 1 && hot.isNotEmpty())
-                if (latest.isNotEmpty() && hot.isNotEmpty()) {
-                    TvTabRow(listOf("最近上新", "热播短剧"), trend, onTrend)
-                } else {
-                    Text(if (showHot) "热播短剧" else "最近上新", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+    val rowScrollSpec = LocalBringIntoViewSpec.current
+    fun LazyListScope.section(content: @Composable () -> Unit) = item {
+        // 横向列表仍使用电视原有的焦点对齐方式。
+        CompositionLocalProvider(LocalBringIntoViewSpec provides rowScrollSpec, content = content)
+    }
+    CompositionLocalProvider(LocalBringIntoViewSpec provides HomeVerticalScrollSpec) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(bottom = 18.dp)
+        ) {
+            if (featured.isNotEmpty()) section { TvSection("精选推荐", featured, onVideo) }
+            if (latest.isNotEmpty() || hot.isNotEmpty()) section {
+                Column {
+                    val showHot = latest.isEmpty() || (trend == 1 && hot.isNotEmpty())
+                    if (latest.isNotEmpty() && hot.isNotEmpty()) {
+                        TvTabRow(listOf("最近上新", "热播短剧"), trend, onTrend)
+                    } else {
+                        Text(if (showHot) "热播短剧" else "最近上新", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    }
+                    TvPosterRow(if (showHot) hot else latest, onVideo)
                 }
-                TvPosterRow(if (showHot) hot else latest, onVideo)
             }
+            if (original.isNotEmpty()) section { TvSection("黄果原创", original, onVideo) }
+            if (tags.isNotEmpty()) section { TvTagRow(tags, onTag) }
+            if (topics.isNotEmpty()) section { TvTopicRow(topics, onTopic) }
         }
-        if (original.isNotEmpty()) item { TvSection("黄果原创", original, onVideo) }
-        if (tags.isNotEmpty()) item { TvTagRow(tags, onTag) }
-        if (topics.isNotEmpty()) item { TvTopicRow(topics, onTopic) }
     }
 }
 
@@ -672,22 +686,30 @@ private fun PrefetchCovers(videos: List<Video>, ahead: Int, lastVisible: () -> I
     }
 }
 
+private val Video.posterCaption: String
+    get() = if (episodeCount == 0) remarks else ""
+
+internal fun List<Video>.needsPosterCaptionLine() = any { it.posterCaption.isNotBlank() }
+
 @Composable
 private fun TvVideoCard(
     video: Video,
     modifier: Modifier,
     rank: Int? = null,
+    reserveCaption: Boolean = false,
+    focusPadding: Dp = 0.dp,
     onVideo: (Video) -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(if (focused) 1.05f else 1f, tween(100), label = "card-scale")
-    // focusable 会自动将卡片滚入可见区域，避免重复启动滚动动画。
+    // 焦点使用固定的布局边界，只有内部画面参与缩放。
     Column(
         modifier
-            .graphicsLayer { scaleX = scale; scaleY = scale }
             .onFocusChanged { focused = it.isFocused }
             .tvKey { onVideo(video) }
             .focusable()
+            .padding(vertical = focusPadding)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
             .background(if (focused) PanelElevated else Panel, RoundedCornerShape(12.dp))
             .border(
                 if (focused) 3.dp else 1.dp,
@@ -764,12 +786,8 @@ private fun TvVideoCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
-        val caption = when {
-            rank != null -> video.remarks.removePrefix("#$rank · ")
-            video.episodeCount == 0 -> video.remarks
-            else -> ""
-        }
-        if (caption.isNotBlank()) {
+        val caption = if (rank != null) video.remarks.removePrefix("#$rank · ") else video.posterCaption
+        if (reserveCaption || caption.isNotBlank()) {
             Text(caption, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -884,14 +902,21 @@ private fun TvSection(title: String, videos: List<Video>, onVideo: (Video) -> Un
 private fun TvPosterRow(videos: List<Video>, onVideo: (Video) -> Unit) {
     val row = rememberLazyListState()
     val posters = remember(videos) { videos.distinctBy { it.id } }
+    // 按整行预留备注高度，避免带备注的海报进出视口时撑高或缩短列表。
+    val reserveCaption = remember(posters) { posters.needsPosterCaptionLine() }
     PrefetchCovers(posters, 2) { row.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
     LazyRow(
         state = row,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 9.dp)
+        contentPadding = PaddingValues(horizontal = 6.dp)
     ) {
         rowItemsIndexed(posters, key = { _, video -> video.id }) { _, video ->
-            TvVideoCard(video, Modifier.width(156.dp), onVideo = onVideo)
+            TvVideoCard(
+                video, Modifier.width(156.dp),
+                reserveCaption = reserveCaption,
+                focusPadding = 9.dp,
+                onVideo = onVideo
+            )
         }
     }
 }
