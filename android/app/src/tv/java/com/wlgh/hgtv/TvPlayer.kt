@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
@@ -116,6 +118,7 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
     var isPlaying by remember { mutableStateOf(false) }
 
     var panel by remember { mutableStateOf(TvPlayerPanel.NONE) }
+    var drawerFromControls by remember { mutableStateOf(false) }
     var hintVisible by remember { mutableStateOf(true) }
     var seekOsd by remember { mutableStateOf(false) }
     var seekOsdSeq by remember { mutableIntStateOf(0) }
@@ -168,6 +171,11 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         }
     }
 
+    fun openDrawer(target: TvPlayerPanel) {
+        drawerFromControls = panel == TvPlayerPanel.CONTROLS
+        panel = target
+    }
+
     fun openControls() {
         panel = TvPlayerPanel.CONTROLS
         player.pause()
@@ -186,7 +194,7 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                 showToast("已取消自动连播")
             }
             panel == TvPlayerPanel.SPEED || panel == TvPlayerPanel.EPISODES -> {
-                panel = TvPlayerPanel.CONTROLS
+                if (drawerFromControls) panel = TvPlayerPanel.CONTROLS else closePanel(false)
             }
             panel == TvPlayerPanel.CONTROLS -> closePanel(true)
             else -> {
@@ -341,9 +349,18 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         Modifier
             .fillMaxSize()
             .focusRequester(rootFocus)
-            .focusable(enabled = panel == TvPlayerPanel.NONE)
             .background(Color.Black)
             .onPreviewKeyEvent { event ->
+                if (event.key == Key.Menu && error == null) {
+                    if (event.type == KeyEventType.KeyUp) {
+                        when (panel) {
+                            TvPlayerPanel.SPEED -> panel = TvPlayerPanel.EPISODES
+                            TvPlayerPanel.EPISODES -> panel = TvPlayerPanel.SPEED
+                            else -> openDrawer(TvPlayerPanel.EPISODES)
+                        }
+                    }
+                    return@onPreviewKeyEvent true
+                }
                 val center = event.key == Key.DirectionCenter || event.key == Key.Enter ||
                     event.key == Key.NumPadEnter || event.key == Key.Spacebar
                 if (event.type == KeyEventType.KeyUp) {
@@ -353,16 +370,15 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                                 openControls()
                                 return@onPreviewKeyEvent true
                             }
-                            event.key == Key.DirectionUp -> {
-                                panel = TvPlayerPanel.EPISODES
-                                return@onPreviewKeyEvent true
-                            }
-                            event.key == Key.DirectionDown -> {
-                                openControls()
-                                return@onPreviewKeyEvent true
-                            }
-                            event.key == Key.Menu -> {
-                                panel = TvPlayerPanel.SPEED
+                            event.key == Key.DirectionUp || event.key == Key.DirectionDown -> {
+                                val next = event.key == Key.DirectionDown
+                                val target = episodes.adjacent(ep, next)
+                                if (target == null) {
+                                    showToast(if (next) "已是最后一集" else "已是第一集")
+                                } else {
+                                    switchEpisode(target)
+                                    showToast("第 $target 集")
+                                }
                                 return@onPreviewKeyEvent true
                             }
                         }
@@ -381,13 +397,14 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                             true
                         }
                         Key.DirectionUp, Key.DirectionDown, Key.DirectionCenter, Key.Enter,
-                        Key.NumPadEnter, Key.Spacebar, Key.Menu -> true
+                        Key.NumPadEnter, Key.Spacebar -> true
                         else -> false
                     }
                 } else {
                     false
                 }
             }
+            .focusable(enabled = panel == TvPlayerPanel.NONE)
     ) {
         VideoSurface(
             exoPlayer = player,
@@ -454,7 +471,7 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                 modifier = Modifier.align(Alignment.TopStart).padding(start = 24.dp, top = 20.dp)
             ) {
                 Text(
-                    "左右 快进退 · 上键 选集 · 确定 暂停/设置",
+                    "↑ 上一集 · ↓ 下一集 · 左右 快进退 · 菜单 选集/倍速 · 确定 暂停",
                     color = TextPrimary.copy(alpha = 0.8f),
                     fontSize = 12.sp,
                     modifier = Modifier
@@ -619,12 +636,12 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                     }
                     item {
                         TvSmallButton("选集 $ep/${episodes.size}") {
-                            panel = TvPlayerPanel.EPISODES
+                            openDrawer(TvPlayerPanel.EPISODES)
                         }
                     }
                     item {
                         TvSmallButton("倍速 ${speedLabel(speed)}") {
-                            panel = TvPlayerPanel.SPEED
+                            openDrawer(TvPlayerPanel.SPEED)
                         }
                     }
                     item {
@@ -638,38 +655,40 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         }
 
         // ============================================================
-        // TV 右侧倍速抽屉（打开时底栏隐藏，自动聚焦当前倍速）
-        // ============================================================
+        // 选集与倍速共用一个侧栏，切换时只保留当前页的焦点。
+        val drawerOpen = panel == TvPlayerPanel.SPEED || panel == TvPlayerPanel.EPISODES
         AnimatedVisibility(
-            visible = panel == TvPlayerPanel.SPEED,
+            visible = drawerOpen,
             enter = slideInHorizontally { it } + fadeIn(),
             exit = slideOutHorizontally { it } + fadeOut(),
             modifier = Modifier.align(Alignment.CenterEnd)
         ) {
-            TvSpeedDrawer(
-                currentSpeed = speed,
-                onSelect = { value ->
-                    speed = value
-                    showToast("已切换倍速 ${speedLabel(value)}")
-                    closePanel(true)
+            val showSpeed = panel == TvPlayerPanel.SPEED
+            Column(
+                Modifier.fillMaxHeight().width(340.dp)
+                    .background(Color(0xEE101218))
+                    .border(1.dp, BorderSubtle)
+                    .padding(horizontal = 18.dp, vertical = 16.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TvSmallButton("选集 · 第 $ep 集", selected = !showSpeed) { panel = TvPlayerPanel.EPISODES }
+                    TvSmallButton("倍速 · ${speedLabel(speed)}", selected = showSpeed) { panel = TvPlayerPanel.SPEED }
                 }
-            )
-        }
-
-        // ============================================================
-        // TV 右侧选集抽屉（区间分段 + 4列遥控器网格，自动聚焦当前集）
-        // ============================================================
-        AnimatedVisibility(
-            visible = panel == TvPlayerPanel.EPISODES,
-            enter = slideInHorizontally { it } + fadeIn(),
-            exit = slideOutHorizontally { it } + fadeOut(),
-            modifier = Modifier.align(Alignment.CenterEnd)
-        ) {
-            TvEpisodeDrawer(
-                episodes = episodes,
-                currentEp = ep,
-                onSelect = { switchEpisode(it) }
-            )
+                Spacer(Modifier.height(8.dp))
+                Text("菜单键切换选集 / 倍速 · 返回关闭", color = Muted, fontSize = 12.sp)
+                Spacer(Modifier.height(12.dp))
+                when (panel) {
+                    TvPlayerPanel.SPEED -> TvSpeedDrawer(speed) { value ->
+                        speed = value
+                        showToast("已切换倍速 ${speedLabel(value)}")
+                        closePanel(true)
+                    }
+                    TvPlayerPanel.EPISODES -> TvEpisodeDrawer(episodes, ep) { target ->
+                        if (target == ep) closePanel(true) else switchEpisode(target)
+                    }
+                    else -> Unit
+                }
+            }
         }
 
         if (loading || isBuffering) {
@@ -715,18 +734,9 @@ private fun TvSpeedDrawer(
         runCatching { activeFocus.requestFocus() }
     }
 
-    Column(
-        Modifier
-            .fillMaxHeight()
-            .width(236.dp)
-            .background(Color(0xEE101218))
-            .border(1.dp, BorderSubtle)
-            .padding(horizontal = 18.dp, vertical = 20.dp)
-    ) {
-        Text("播放倍速", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        Text("按返回键关闭", color = Muted, fontSize = 11.sp)
-        Spacer(Modifier.height(14.dp))
+    Column {
         LazyColumn(
+            state = rememberLazyListState(SPEEDS.indexOf(currentSpeed).coerceAtLeast(0)),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.weight(1f)
         ) {
@@ -796,31 +806,21 @@ private fun TvEpisodeDrawer(
     var selectedChunk by remember(episodes) { mutableIntStateOf(initialChunk) }
     val currentList = chunks.getOrElse(selectedChunk) { episodes }
     val targetFocus = remember { FocusRequester() }
+    val targetIndex = currentList.indexOfFirst { it.num == currentEp }.coerceAtLeast(0)
+    val grid = rememberLazyGridState(initialFirstVisibleItemIndex = targetIndex / 4 * 4)
 
     LaunchedEffect(selectedChunk) {
+        grid.scrollToItem(targetIndex / 4 * 4)
         withFrameNanos { }
         delay(60)
         runCatching { targetFocus.requestFocus() }
     }
 
-    Column(
-        Modifier
-            .fillMaxHeight()
-            .width(340.dp)
-            .background(Color(0xEE101218))
-            .border(1.dp, BorderSubtle)
-            .padding(horizontal = 18.dp, vertical = 18.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("选集", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(8.dp))
-            Text("共 ${episodes.size} 集", color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
-            Text("返回关闭", color = Muted, fontSize = 11.sp)
-        }
-
+    Column {
+        Text("共 ${episodes.size} 集", color = Muted, fontSize = 12.sp)
         if (chunks.size > 1) {
             Spacer(Modifier.height(10.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(state = rememberLazyListState(initialChunk), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 itemsIndexed(chunks) { idx, list ->
                     val first = list.first().num
                     val last = list.last().num
@@ -834,6 +834,7 @@ private fun TvEpisodeDrawer(
         Spacer(Modifier.height(12.dp))
 
         LazyVerticalGrid(
+            state = grid,
             columns = GridCells.Fixed(4),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -841,7 +842,7 @@ private fun TvEpisodeDrawer(
         ) {
             gridItemsIndexed(currentList) { idx, episode ->
                 val active = episode.num == currentEp
-                val isFirstTarget = active || (currentList.none { it.num == currentEp } && idx == 0)
+                val isFirstTarget = idx == targetIndex
                 var focused by remember { mutableStateOf(false) }
                 Box(
                     Modifier

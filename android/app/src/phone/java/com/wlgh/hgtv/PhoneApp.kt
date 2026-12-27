@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.Switch
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.items
@@ -106,6 +108,7 @@ import com.wlgh.hgtv.ui.TextPrimary
 import com.wlgh.hgtv.ui.formatCount
 import com.wlgh.hgtv.ui.formatTime
 import com.wlgh.hgtv.ui.stripHtml
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -117,8 +120,42 @@ private sealed interface PhoneRoute {
     data class Detail(val id: String, val title: String, val startEp: Int? = null) : PhoneRoute
     data class Player(val video: Video, val ep: Int) : PhoneRoute
     data class Post(val id: String) : PhoneRoute
-    data class Topic(val slug: String, val title: String) : PhoneRoute
-    data class Tag(val slug: String, val title: String) : PhoneRoute
+    class Topic(val slug: String, val title: String) : PhoneRoute { val grid = PhoneGridState() }
+    class Tag(val slug: String, val title: String) : PhoneRoute { val grid = PhoneGridState() }
+}
+
+// 随导航栈保留列表与像素偏移，不把整页视频塞入 Activity 的保存状态。
+private class PhoneGridState {
+    val scroll = LazyGridState()
+    val items = mutableStateListOf<Video>()
+    var page by mutableIntStateOf(0)
+    var pages by mutableIntStateOf(1)
+}
+
+private class LibraryState {
+    val channelsScroll = ScrollState(0)
+    var filtersScroll = ScrollState(0)
+        private set
+    var channel by mutableIntStateOf(0)
+        private set
+    var filter by mutableIntStateOf(0)
+        private set
+    var grid by mutableStateOf(PhoneGridState())
+        private set
+
+    fun selectChannel(index: Int) {
+        if (channel == index) return
+        channel = index
+        filtersScroll = ScrollState(0)
+        filter = 0
+        grid = PhoneGridState()
+    }
+
+    fun selectFilter(index: Int) {
+        if (filter == index) return
+        filter = index
+        grid = PhoneGridState()
+    }
 }
 
 private data class PhoneNavItem(val label: String, val icon: ImageVector)
@@ -135,6 +172,7 @@ private val PHONE_NAV = listOf(
 fun AppRoot() {
     val backStack = remember { mutableStateListOf<PhoneRoute>(PhoneRoute.Home) }
     var homeTab by remember { mutableIntStateOf(0) }
+    val library = remember { LibraryState() }
 
     fun push(route: PhoneRoute) {
         backStack.add(route)
@@ -151,6 +189,7 @@ fun AppRoot() {
         PhoneRoute.Home -> PhoneHome(
             onBook = { push(PhoneRoute.Book(it)) },
             selectedTab = homeTab,
+            library = library,
             onSelectTab = { homeTab = it },
             onSearch = { push(PhoneRoute.Search()) },
             onVideo = { push(PhoneRoute.Detail(it.id, it.title)) },
@@ -184,12 +223,14 @@ fun AppRoot() {
             onBack = ::pop
         )
         is PhoneRoute.Topic -> PhoneTopic(
+            grid = current.grid,
             slug = current.slug,
             title = current.title,
             onBack = ::pop,
             onVideo = { push(PhoneRoute.Detail(it.id, it.title)) }
         )
         is PhoneRoute.Tag -> PhoneTag(
+            grid = current.grid,
             slug = current.slug,
             title = current.title,
             onBack = ::pop,
@@ -200,6 +241,7 @@ fun AppRoot() {
 
 @Composable
 private fun PhoneHome(
+    library: LibraryState,
     onBook: (Reading) -> Unit,
     selectedTab: Int,
     onSelectTab: (Int) -> Unit,
@@ -223,7 +265,6 @@ private fun PhoneHome(
             this[3] = this[3].copy(label = "社区")
         }
     }
-    var channel by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize().background(Bg)) {
         // 顶部品牌栏 + 搜索入口（适配 Android 15 状态栏安全区）
         Row(
@@ -278,10 +319,10 @@ private fun PhoneHome(
             when (selectedTab) {
                 0 -> if (site == Site.HG) HomeFeed(onVideo, onTopic, onTag)
                     else SourceFeed(onVideo, onTopic) { index ->
-                        channel = index
+                        library.selectChannel(index)
                         onSelectTab(1)
                     }
-                1 -> LibraryHub(onVideo, onTopic, onBook, onTag, channel) { channel = it }
+                1 -> LibraryHub(onVideo, onTopic, onBook, onTag, library)
                 2 -> RankFeed(onVideo)
                 3 -> when (site) {
                     Site.HG -> CommunityHub(onPost)
@@ -719,9 +760,9 @@ private fun LibraryHub(
     onTopic: (String, String) -> Unit,
     onBook: (Reading) -> Unit,
     onTag: (String, String) -> Unit,
-    channel: Int,
-    select: (Int) -> Unit
+    library: LibraryState
 ) {
+    val channel = library.channel
     val api = LocalApi.current
     val site = api.site
     val channels = site.channels.map { it.title } + site.books.map { it.title } + when (site) {
@@ -731,11 +772,11 @@ private fun LibraryHub(
     }
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().horizontalScroll(library.channelsScroll).padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             channels.forEachIndexed { idx, label ->
-                PhoneChip(label, idx == channel) { select(idx) }
+                PhoneChip(label, idx == channel) { library.selectChannel(idx) }
             }
         }
         Spacer(Modifier.height(4.dp))
@@ -744,11 +785,11 @@ private fun LibraryHub(
             val book = site.books.getOrNull(channel - site.channels.size)
             compositionKey(channel) {
                 when {
-                    category != null -> PhoneCategoryPage(category.path, onVideo)
-                    book != null -> PagedVideoGrid(book.path, { api.books(book.path, it) }, { onBook(book.openBook(it)) })
-                    channels[channel] == "原创" -> PhoneOriginalPage(onVideo)
+                    category != null -> PhoneCategoryPage(category.path, library, onVideo)
+                    book != null -> PagedVideoGrid(book.path, { api.books(book.path, it) }, { onBook(book.openBook(it)) }, grid = library.grid)
+                    channels[channel] == "原创" -> PhoneOriginalPage(library, onVideo)
                     channels[channel] == "标签" -> SiteTags(onTag)
-                    channels[channel] == "最近更新" -> PagedVideoGrid("updates", { api.channel("updates", "new", it) }, onVideo)
+                    channels[channel] == "最近更新" -> PagedVideoGrid("updates", { api.channel("updates", "new", it) }, onVideo, grid = library.grid)
                     else -> TopicFeed(onTopic)
                 }
             }
@@ -774,12 +815,13 @@ private fun CommunityHub(onPost: (String) -> Unit) {
 }
 
 @Composable
-private fun PhoneCategoryPage(route: String, onVideo: (Video) -> Unit) {
+private fun PhoneCategoryPage(route: String, library: LibraryState, onVideo: (Video) -> Unit) {
     val api = LocalApi.current
-    var trend by remember { mutableIntStateOf(0) }
+    val trend = library.filter
     val labels = api.site.sorts.map { it.first }
     PagedVideoGrid(
         key = Triple(route, trend, "channel"),
+        grid = library.grid,
         load = { page ->
             if (api.site != Site.HG) api.channel(route, api.site.sorts[trend].second, page)
             else when (trend) {
@@ -794,11 +836,11 @@ private fun PhoneCategoryPage(route: String, onVideo: (Video) -> Unit) {
         onVideo = onVideo,
         header = {
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth().horizontalScroll(library.filtersScroll).padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 labels.forEachIndexed { index, label ->
-                    SubFilterChip(label, index == trend) { trend = index }
+                    SubFilterChip(label, index == trend) { library.selectFilter(index) }
                 }
             }
         }
@@ -806,22 +848,23 @@ private fun PhoneCategoryPage(route: String, onVideo: (Video) -> Unit) {
 }
 
 @Composable
-private fun PhoneOriginalPage(onVideo: (Video) -> Unit) {
+private fun PhoneOriginalPage(library: LibraryState, onVideo: (Video) -> Unit) {
     val api = LocalApi.current
-    var tab by remember { mutableIntStateOf(0) }
+    val tab = library.filter
     val kinds = listOf("all", "duanju", "manju")
     val labels = listOf("全部原创", "原创短剧", "原创漫剧")
     PagedVideoGrid(
         key = "original-${kinds[tab]}",
+        grid = library.grid,
         load = { page -> api.originalChannel(kinds[tab], page) },
         onVideo = onVideo,
         header = {
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth().horizontalScroll(library.filtersScroll).padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 labels.forEachIndexed { index, label ->
-                    SubFilterChip(label, index == tab) { tab = index }
+                    SubFilterChip(label, index == tab) { library.selectFilter(index) }
                 }
             }
         }
@@ -876,31 +919,28 @@ private fun PagedVideoGrid(
     key: Any,
     load: suspend (Int) -> VideoPage,
     onVideo: (Video) -> Unit,
+    grid: PhoneGridState = remember(key) { PhoneGridState() },
     showRankBadge: Boolean = false,
     header: @Composable () -> Unit = {}
 ) = compositionKey(key) {
-    // 切换筛选时同时重置滚动位置，并取消旧列表的分页请求。
-    val items = remember { mutableStateListOf<Video>() }
-    var page by remember { mutableIntStateOf(0) }
-    var pages by remember { mutableIntStateOf(1) }
+    val items = grid.items
+    val started = grid.page > 0
     var loading by remember { mutableStateOf(false) }
-    var started by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    suspend fun fetch(reset: Boolean) {
+    suspend fun fetch() {
         if (loading) return
         loading = true
         error = null
         try {
-            val next = if (reset) 1 else page + 1
-            val result = load(next)
-            if (reset) items.clear()
-            val existingIds = items.map { it.id }.toHashSet()
-            items.addAll(result.items.filter { it.id !in existingIds })
-            page = result.page
-            pages = result.pages
-            started = true
+            val result = load(grid.page + 1)
+            val existingIds = items.mapTo(HashSet()) { it.id }
+            items.addAll(result.items.filter { existingIds.add(it.id) })
+            grid.page = result.page
+            grid.pages = result.pages
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             error = e.message ?: "加载失败"
         } finally {
@@ -908,12 +948,8 @@ private fun PagedVideoGrid(
         }
     }
 
-    LaunchedEffect(key) {
-        page = 0
-        pages = 1
-        started = false
-        items.clear()
-        fetch(true)
+    LaunchedEffect(grid) {
+        if (grid.page == 0) fetch()
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -924,7 +960,7 @@ private fun PagedVideoGrid(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(msg, color = Danger, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                TextButton(onClick = { scope.launch { fetch(items.isEmpty()) } }) {
+                TextButton(onClick = { scope.launch { fetch() } }) {
                     Text("重试", color = Amber)
                 }
             }
@@ -936,6 +972,7 @@ private fun PagedVideoGrid(
             return@Column
         }
         LazyVerticalGrid(
+            state = grid.scroll,
             columns = GridCells.Adaptive(minSize = 100.dp),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -955,9 +992,9 @@ private fun PagedVideoGrid(
                         Modifier.fillMaxWidth().padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (page < pages) {
+                        if (grid.page < grid.pages) {
                             TextButton(
-                                onClick = { scope.launch { fetch(false) } },
+                                onClick = { scope.launch { fetch() } },
                                 enabled = !loading
                             ) {
                                 Text(
@@ -1551,6 +1588,7 @@ private fun PhoneTopBar(title: String, onBack: () -> Unit) {
 
 @Composable
 private fun PhoneTag(
+    grid: PhoneGridState,
     slug: String,
     title: String,
     onBack: () -> Unit,
@@ -1562,6 +1600,7 @@ private fun PhoneTag(
         PhoneTopBar("# $title", onBack)
         PagedVideoGrid(
             key = "tag:$slug",
+            grid = grid,
             load = { page -> api.tagVideos(slug, page) },
             onVideo = onVideo
         )
@@ -1570,6 +1609,7 @@ private fun PhoneTag(
 
 @Composable
 private fun PhoneTopic(
+    grid: PhoneGridState,
     slug: String,
     title: String,
     onBack: () -> Unit,
@@ -1581,6 +1621,7 @@ private fun PhoneTopic(
         PhoneTopBar(title, onBack)
         PagedVideoGrid(
             key = "topic:$slug",
+            grid = grid,
             load = { page -> api.topicVideos(slug, page) },
             onVideo = onVideo
         )
