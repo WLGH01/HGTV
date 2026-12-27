@@ -1,6 +1,9 @@
 package com.wlgh.hgtv
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.Switch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -81,7 +84,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.wlgh.hgtv.data.Api
+import com.wlgh.hgtv.data.Site
 import com.wlgh.hgtv.data.Episode
 import com.wlgh.hgtv.data.Post
 import com.wlgh.hgtv.data.Store
@@ -108,6 +111,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 private sealed interface PhoneRoute {
+    data class Book(val reading: Reading) : PhoneRoute
     data object Home : PhoneRoute
     data class Search(val initialQuery: String = "") : PhoneRoute
     data class Detail(val id: String, val title: String, val startEp: Int? = null) : PhoneRoute
@@ -143,7 +147,9 @@ fun AppRoot() {
     }
 
     when (val current = backStack.last()) {
+        is PhoneRoute.Book -> Reader(current.reading, ::pop)
         PhoneRoute.Home -> PhoneHome(
+            onBook = { push(PhoneRoute.Book(it)) },
             selectedTab = homeTab,
             onSelectTab = { homeTab = it },
             onSearch = { push(PhoneRoute.Search()) },
@@ -194,6 +200,7 @@ fun AppRoot() {
 
 @Composable
 private fun PhoneHome(
+    onBook: (Reading) -> Unit,
     selectedTab: Int,
     onSelectTab: (Int) -> Unit,
     onSearch: () -> Unit,
@@ -203,6 +210,20 @@ private fun PhoneHome(
     onTag: (String, String) -> Unit,
     onHistory: (String, String, Int) -> Unit
 ) {
+    val api = LocalApi.current
+    val site = api.site
+    val nav = when (site) {
+        Site.HG -> PHONE_NAV
+        Site.NINE -> PHONE_NAV.toMutableList().apply {
+            this[1] = this[1].copy(label = "分类")
+            this[3] = this[3].copy(label = "标签")
+        }
+        Site.PEACH -> PHONE_NAV.toMutableList().apply {
+            this[1] = this[1].copy(label = "频道")
+            this[3] = this[3].copy(label = "社区")
+        }
+    }
+    var channel by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize().background(Bg)) {
         // 顶部品牌栏 + 搜索入口（适配 Android 15 状态栏安全区）
         Row(
@@ -219,11 +240,11 @@ private fun PhoneHome(
                     .background(Amber)
                     .padding(horizontal = 7.dp, vertical = 2.dp)
             ) {
-                Text("HG", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                Text(site.code, color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Black)
             }
             Spacer(Modifier.width(8.dp))
             Text(
-                text = if (selectedTab == 0) "黄果解析" else PHONE_NAV[selectedTab].label,
+                text = if (selectedTab == 0) site.title else nav[selectedTab].label,
                 color = TextPrimary,
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
@@ -255,10 +276,18 @@ private fun PhoneHome(
         // 主内容区
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (selectedTab) {
-                0 -> HomeFeed(onVideo, onTopic, onTag)
-                1 -> LibraryHub(onVideo, onTopic)
+                0 -> if (site == Site.HG) HomeFeed(onVideo, onTopic, onTag)
+                    else SourceFeed(onVideo, onTopic) { index ->
+                        channel = index
+                        onSelectTab(1)
+                    }
+                1 -> LibraryHub(onVideo, onTopic, onBook, onTag, channel) { channel = it }
                 2 -> RankFeed(onVideo)
-                3 -> CommunityHub(onPost)
+                3 -> when (site) {
+                    Site.HG -> CommunityHub(onPost)
+                    Site.NINE -> SiteTags(onTag)
+                    Site.PEACH -> PostFeed(onPost)
+                }
                 else -> MineFeed(onHistory)
             }
         }
@@ -274,7 +303,7 @@ private fun PhoneHome(
             horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            PHONE_NAV.forEachIndexed { index, item ->
+            nav.forEachIndexed { index, item ->
                 val active = index == selectedTab
                 Column(
                     Modifier
@@ -337,6 +366,7 @@ private fun HomeFeed(
     onTopic: (String, String) -> Unit,
     onTag: (String, String) -> Unit
 ) {
+    val api = LocalApi.current
     var featured by remember { mutableStateOf<List<Video>>(emptyList()) }
     var latest by remember { mutableStateOf<List<Video>>(emptyList()) }
     var original by remember { mutableStateOf<List<Video>>(emptyList()) }
@@ -352,12 +382,12 @@ private fun HomeFeed(
         loading = true
         error = null
         coroutineScope {
-            val f = async { runCatching { Api.featured(20) }.getOrDefault(emptyList()) }
-            val l = async { runCatching { Api.category("ai-duanju", 1, 20, "latest").items }.getOrDefault(emptyList()) }
-            val o = async { runCatching { Api.original(1, 20).items }.getOrDefault(emptyList()) }
-            val h = async { runCatching { Api.category("ai-duanju", 1, 20, "hot").items }.getOrDefault(emptyList()) }
-            val tp = async { runCatching { Api.topics() }.getOrDefault(emptyList()) }
-            val tg = async { runCatching { Api.tagCategories().flatMap { it.tags }.take(28) }.getOrDefault(emptyList()) }
+            val f = async { runCatching { api.featured(20) }.getOrDefault(emptyList()) }
+            val l = async { runCatching { api.category("ai-duanju", 1, 20, "latest").items }.getOrDefault(emptyList()) }
+            val o = async { runCatching { api.original(1, 20).items }.getOrDefault(emptyList()) }
+            val h = async { runCatching { api.category("ai-duanju", 1, 20, "hot").items }.getOrDefault(emptyList()) }
+            val tp = async { runCatching { api.topics() }.getOrDefault(emptyList()) }
+            val tg = async { runCatching { api.tagCategories().flatMap { it.tags }.take(28) }.getOrDefault(emptyList()) }
             featured = f.await()
             latest = l.await()
             original = o.await()
@@ -475,6 +505,87 @@ private fun HomeFeed(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SourceSettings() {
+    val context = LocalContext.current
+    val selected = LocalApi.current.site
+    val switch = LocalSwitchSite.current
+    var preload by remember { mutableStateOf(Store.preload(context)) }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("设置 · 数据源", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Site.entries.forEach { site ->
+                PhoneChip(site.title, site == selected) { if (site != selected) switch(site) }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("预加载下一集", fontSize = 15.sp)
+                Text("提前缓冲片头，会额外使用流量", fontSize = 12.sp, color = Muted)
+            }
+            Switch(preload, { preload = it; Store.setPreload(context, it) })
+        }
+    }
+}
+
+@Composable
+private fun SourceFeed(onVideo: (Video) -> Unit, onTopic: (String, String) -> Unit, select: (Int) -> Unit) {
+    val api = LocalApi.current
+    val site = api.site
+    SiteContent({ api.home() }) { feed ->
+        var day by remember { mutableIntStateOf(feed.today) }
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(vertical = 8.dp)) {
+            item {
+                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    (site.channels + site.books).forEachIndexed { index, entry ->
+                        item { PhoneChip(entry.title, false) { select(index) } }
+                    }
+                    if (site == Site.PEACH) {
+                        item { PhoneChip("专题", false) { select(5) } }
+                        item { PhoneChip("标签", false) { select(6) } }
+                        item { PhoneChip("最近更新", false) { select(7) } }
+                    }
+                }
+            }
+            if (feed.picks.isNotEmpty()) item {
+                val pager = rememberPagerState { feed.picks.size }
+                HorizontalPager(pager, modifier = Modifier.fillMaxWidth()) { index ->
+                    val video = feed.picks[index]
+                    SpotlightHeroCard(video.copy(remarks = "${video.remarks}  ·  ${index + 1} / ${feed.picks.size}")) { onVideo(video) }
+                }
+            }
+            if (feed.days.isNotEmpty()) item {
+                Column {
+                    SectionHeader("追剧日历")
+                    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp)) {
+                        feed.days.forEachIndexed { index, entry ->
+                            item { SubFilterChip(entry.title, day == index) { day = index } }
+                        }
+                    }
+                    compositionKey(day) { HomeVideoSection(if (day == feed.today) "今日更新" else feed.days[day].title, feed.days[day].videos, onVideo) }
+                }
+            }
+            items(feed.shelves) { HomeVideoSection(it.title, it.videos, onVideo) }
+            if (site == Site.PEACH) item {
+                SectionHeader("热门专题")
+                SiteContent({ api.topics() }) { topics ->
+                    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(topics) { topic ->
+                            Column(Modifier.width(172.dp).clickable { onTopic(topic.slug, topic.title) }) {
+                                CoverImage(topic.cover, Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(10.dp)))
+                                Text(topic.title, fontSize = 14.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SpotlightHeroCard(video: Video, onClick: () -> Unit) {
     Box(
@@ -505,7 +616,7 @@ private fun SpotlightHeroCard(video: Video, onClick: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "今日推荐",
+                        if (LocalApi.current.site == Site.NINE) "官方推荐" else "今日推荐",
                         color = Color.Black,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Black,
@@ -605,26 +716,41 @@ private fun HomeVideoSection(title: String, videos: List<Video>, onVideo: (Video
 @Composable
 private fun LibraryHub(
     onVideo: (Video) -> Unit,
-    onTopic: (String, String) -> Unit
+    onTopic: (String, String) -> Unit,
+    onBook: (Reading) -> Unit,
+    onTag: (String, String) -> Unit,
+    channel: Int,
+    select: (Int) -> Unit
 ) {
-    var channel by remember { mutableIntStateOf(0) }
-    val channels = listOf("短剧", "漫剧", "原创", "专题")
+    val api = LocalApi.current
+    val site = api.site
+    val channels = site.channels.map { it.title } + site.books.map { it.title } + when (site) {
+        Site.HG -> listOf("原创", "专题")
+        Site.PEACH -> listOf("专题", "标签", "最近更新")
+        Site.NINE -> emptyList()
+    }
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             channels.forEachIndexed { idx, label ->
-                PhoneChip(label, idx == channel) { channel = idx }
+                PhoneChip(label, idx == channel) { select(idx) }
             }
         }
         Spacer(Modifier.height(4.dp))
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (channel) {
-                0 -> PhoneCategoryPage("ai-duanju", onVideo)
-                1 -> PhoneCategoryPage("ai-manju", onVideo)
-                2 -> PhoneOriginalPage(onVideo)
-                else -> TopicFeed(onTopic)
+            val category = site.channels.getOrNull(channel)
+            val book = site.books.getOrNull(channel - site.channels.size)
+            compositionKey(channel) {
+                when {
+                    category != null -> PhoneCategoryPage(category.path, onVideo)
+                    book != null -> PagedVideoGrid(book.path, { api.books(book.path, it) }, { onBook(book.openBook(it)) })
+                    channels[channel] == "原创" -> PhoneOriginalPage(onVideo)
+                    channels[channel] == "标签" -> SiteTags(onTag)
+                    channels[channel] == "最近更新" -> PagedVideoGrid("updates", { api.channel("updates", "new", it) }, onVideo)
+                    else -> TopicFeed(onTopic)
+                }
             }
         }
     }
@@ -649,16 +775,18 @@ private fun CommunityHub(onPost: (String) -> Unit) {
 
 @Composable
 private fun PhoneCategoryPage(route: String, onVideo: (Video) -> Unit) {
+    val api = LocalApi.current
     var trend by remember { mutableIntStateOf(0) }
-    val labels = listOf("最近更新", "当前热播", "精选推荐")
+    val labels = api.site.sorts.map { it.first }
     PagedVideoGrid(
         key = Triple(route, trend, "channel"),
         load = { page ->
-            when (trend) {
-                0 -> Api.channel(route, "latest", page)
-                1 -> Api.channel(route, "hot", page)
+            if (api.site != Site.HG) api.channel(route, api.site.sorts[trend].second, page)
+            else when (trend) {
+                0 -> api.channel(route, "latest", page)
+                1 -> api.channel(route, "hot", page)
                 else -> {
-                    val result = Api.channel(route, "hot", page)
+                    val result = api.channel(route, "hot", page)
                     result.copy(items = result.items.sortedByDescending { it.score })
                 }
             }
@@ -679,12 +807,13 @@ private fun PhoneCategoryPage(route: String, onVideo: (Video) -> Unit) {
 
 @Composable
 private fun PhoneOriginalPage(onVideo: (Video) -> Unit) {
+    val api = LocalApi.current
     var tab by remember { mutableIntStateOf(0) }
     val kinds = listOf("all", "duanju", "manju")
     val labels = listOf("全部原创", "原创短剧", "原创漫剧")
     PagedVideoGrid(
         key = "original-${kinds[tab]}",
-        load = { page -> Api.originalChannel(kinds[tab], page) },
+        load = { page -> api.originalChannel(kinds[tab], page) },
         onVideo = onVideo,
         header = {
             Row(
@@ -721,11 +850,12 @@ private fun SubFilterChip(text: String, selected: Boolean, onClick: () -> Unit) 
 
 @Composable
 private fun RankFeed(onVideo: (Video) -> Unit) {
+    val api = LocalApi.current
     var type by remember { mutableStateOf("hot") }
-    val types = listOf("热播榜" to "hot", "推荐榜" to "recommend", "潜力榜" to "potential")
+    val types = api.site.ranks
     PagedVideoGrid(
         key = "rank:$type",
-        load = { page -> Api.ranks(type, page) },
+        load = { page -> api.ranks(type, page) },
         onVideo = onVideo,
         showRankBadge = true,
         header = {
@@ -944,11 +1074,12 @@ private fun PosterCard(
 
 @Composable
 private fun TopicFeed(onTopic: (String, String) -> Unit) {
+    val api = LocalApi.current
     var topics by remember { mutableStateOf<List<Topic>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
-        runCatching { Api.topics() }
+        runCatching { api.topics() }
             .onSuccess { topics = it }
             .onFailure { error = it.message }
         loading = false
@@ -1005,6 +1136,7 @@ private fun TopicFeed(onTopic: (String, String) -> Unit) {
 
 @Composable
 private fun PostFeed(onPost: (String) -> Unit) {
+    val api = LocalApi.current
     var posts by remember { mutableStateOf<List<Post>>(emptyList()) }
     var page by remember { mutableIntStateOf(1) }
     var pages by remember { mutableIntStateOf(1) }
@@ -1014,7 +1146,7 @@ private fun PostFeed(onPost: (String) -> Unit) {
     LaunchedEffect(page) {
         loading = true
         error = null
-        runCatching { Api.posts(page) }
+        runCatching { api.posts(page) }
             .onSuccess { result ->
                 posts = if (page == 1) result.items else posts + result.items
                 pages = result.pages
@@ -1081,6 +1213,7 @@ private fun PostFeed(onPost: (String) -> Unit) {
 
 @Composable
 private fun BlogFeed(onPost: (String) -> Unit) {
+    val api = LocalApi.current
     var posts by remember { mutableStateOf<List<Post>>(emptyList()) }
     var page by remember { mutableIntStateOf(1) }
     var pages by remember { mutableIntStateOf(1) }
@@ -1090,7 +1223,7 @@ private fun BlogFeed(onPost: (String) -> Unit) {
     LaunchedEffect(page) {
         loading = true
         error = null
-        runCatching { Api.blog(page) }
+        runCatching { api.blog(page) }
             .onSuccess { result ->
                 posts = if (page == 1) result.items else posts + result.items
                 pages = result.pages
@@ -1167,12 +1300,13 @@ private fun BlogFeed(onPost: (String) -> Unit) {
 
 @Composable
 private fun MineFeed(onHistory: (String, String, Int) -> Unit) {
+    val api = LocalApi.current
     val context = LocalContext.current
     var favorites by remember { mutableStateOf<List<Store.Favorite>>(emptyList()) }
     var history by remember { mutableStateOf<List<Store.History>>(emptyList()) }
     fun refresh() {
-        favorites = Store.favorites(context)
-        history = Store.history(context)
+        favorites = api.store.favorites(context)
+        history = api.store.history(context)
     }
     LaunchedEffect(Unit) { refresh() }
 
@@ -1181,13 +1315,14 @@ private fun MineFeed(onHistory: (String, String, Int) -> Unit) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
+        item { SourceSettings() }
         item { UpdatePanel() }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("继续观看", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 if (history.isNotEmpty()) {
                     TextButton(onClick = {
-                        Store.clearHistory(context)
+                        api.store.clearHistory(context)
                         refresh()
                     }) { Text("清空记录", color = Muted, fontSize = 12.sp) }
                 }
@@ -1307,13 +1442,14 @@ private fun PhoneSearch(
     onVideo: (Video) -> Unit,
     onTag: (String, String) -> Unit
 ) {
+    val api = LocalApi.current
     BackHandler(onBack = onBack)
     var query by remember(initialQuery) { mutableStateOf(initialQuery) }
     var submitted by remember(initialQuery) { mutableStateOf(initialQuery.trim()) }
     var hotTags by remember { mutableStateOf<List<Tag>>(emptyList()) }
 
     LaunchedEffect(Unit) {
-        hotTags = runCatching { Api.tagCategories().flatMap { it.tags }.take(18) }
+        hotTags = runCatching { api.tagCategories().flatMap { it.tags }.take(18) }
             .getOrDefault(emptyList())
     }
 
@@ -1381,7 +1517,7 @@ private fun PhoneSearch(
         } else {
             PagedVideoGrid(
                 key = "search:$submitted",
-                load = { page -> Api.search(submitted, page) },
+                load = { page -> api.search(submitted, page) },
                 onVideo = onVideo
             )
         }
@@ -1420,12 +1556,13 @@ private fun PhoneTag(
     onBack: () -> Unit,
     onVideo: (Video) -> Unit
 ) {
+    val api = LocalApi.current
     BackHandler(onBack = onBack)
     Column(Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.navigationBars)) {
         PhoneTopBar("# $title", onBack)
         PagedVideoGrid(
             key = "tag:$slug",
-            load = { page -> Api.tagVideos(slug, page) },
+            load = { page -> api.tagVideos(slug, page) },
             onVideo = onVideo
         )
     }
@@ -1438,12 +1575,13 @@ private fun PhoneTopic(
     onBack: () -> Unit,
     onVideo: (Video) -> Unit
 ) {
+    val api = LocalApi.current
     BackHandler(onBack = onBack)
     Column(Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.navigationBars)) {
         PhoneTopBar(title, onBack)
         PagedVideoGrid(
             key = "topic:$slug",
-            load = { page -> Api.topicVideos(slug, page) },
+            load = { page -> api.topicVideos(slug, page) },
             onVideo = onVideo
         )
     }
@@ -1460,11 +1598,12 @@ private fun PhoneDetail(
     onOpen: (Video) -> Unit,
     onTag: (String) -> Unit
 ) {
+    val api = LocalApi.current
     val context = LocalContext.current
     var video by remember { mutableStateOf<Video?>(null) }
     var related by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var favorite by remember { mutableStateOf(Store.isFavorite(context, id)) }
-    var savedHistory by remember { mutableStateOf(Store.historyFor(context, id)) }
+    var favorite by remember { mutableStateOf(api.store.isFavorite(context, id)) }
+    var savedHistory by remember { mutableStateOf(api.store.historyFor(context, id)) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var autoStarted by remember { mutableStateOf(false) }
@@ -1476,13 +1615,13 @@ private fun PhoneDetail(
     LaunchedEffect(id) {
         loading = true
         error = null
-        savedHistory = Store.historyFor(context, id)
-        favorite = Store.isFavorite(context, id)
-        runCatching { Api.detail(id) }
+        savedHistory = api.store.historyFor(context, id)
+        favorite = api.store.isFavorite(context, id)
+        runCatching { api.detail(id) }
             .onSuccess { video = it }
             .onFailure { error = it.message }
         loading = false
-        runCatching { Api.related(id) }
+        runCatching { api.related(id) }
             .onSuccess { list -> related = list.filter { it.id != id }.take(12) }
     }
 
@@ -1652,7 +1791,7 @@ private fun PhoneDetail(
                                     if (favorite) Amber else BorderSubtle,
                                     RoundedCornerShape(12.dp)
                                 )
-                                .clickable { favorite = Store.toggleFavorite(context, v) },
+                                .clickable { favorite = api.store.toggleFavorite(context, v) },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -1795,12 +1934,13 @@ private fun PhoneDetail(
 
 @Composable
 private fun PhonePost(id: String, onBack: () -> Unit) {
+    val api = LocalApi.current
     var post by remember { mutableStateOf<Post?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     BackHandler(onBack = onBack)
     LaunchedEffect(id) {
-        runCatching { Api.post(id) }
+        runCatching { api.post(id) }
             .onSuccess { post = it }
             .onFailure { error = it.message }
         loading = false

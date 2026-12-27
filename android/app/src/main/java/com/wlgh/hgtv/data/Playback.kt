@@ -2,6 +2,8 @@ package com.wlgh.hgtv.data
 
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -31,10 +33,12 @@ import javax.crypto.spec.SecretKeySpec
  * 优先走源站 dx150-edge-v1 加密协议（ECDH P-256 + HKDF-SHA256 + AES-256-GCM），
  * 失败时自动回退到 /api/videos/{id}/play 接口。
  */
-object Playback {
-    private const val DX_PROTOCOL = "dx150-edge-v1"
-    private const val DX_SCOPE = "playback"
-    private const val DX_ENDPOINT = "/api/playback/request"
+class Playback(private val site: Site) {
+    private companion object {
+        const val DX_PROTOCOL = "dx150-edge-v1"
+        const val DX_SCOPE = "playback"
+        const val DX_ENDPOINT = "/api/playback/request"
+    }
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
     private val client = OkHttpClient.Builder()
@@ -59,17 +63,27 @@ object Playback {
     private var cachedSession: DxSession? = null
 
     suspend fun resolve(id: String, ep: Int): PlayInfo = withContext(Dispatchers.IO) {
+        // 91 与黄桃在公开的分集接口直接返回播放清单。
+        if (site != Site.HG) {
+            val response = postJson("${site.url}/api/videos/$id/episodes/$ep/playback", "{}")
+            return@withContext response.optJSONObject("data")?.let { parseStream(it, site.code) }
+                ?: throw IOException(response.optString("msg").ifBlank { "未取到播放地址" })
+        }
         var lastError: Exception? = null
         // 1. 优先直连源站 dx150-edge-v1（若缓存会话失效自动重握一次）
         for (attempt in 0..1) {
+            ensureActive()
             try {
                 val info = resolveViaDx(id, ep)
                 if (info != null && info.url.isNotBlank()) return@withContext info
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastError = e
                 cachedSession = null
             }
         }
+        ensureActive()
         // 2. 兜底走 /api/videos/{id}/play
         try {
             val fallback = resolveViaLegacyApi(id, ep)
@@ -114,7 +128,7 @@ object Playback {
             .put("ciphertext", b64u(ciphertext))
             .toString()
 
-        val respJson = postJson("${Api.SITE}$DX_ENDPOINT", reqBody)
+        val respJson = postJson("${site.url}$DX_ENDPOINT", reqBody)
         val respCipher = ub64u(respJson.optString("ciphertext"))
         val aadRes = "${session.info}\nres\n$seq\n$ts".toByteArray(Charsets.UTF_8)
         val plainBytes = aesGcmDecrypt(session.resKey, iv, aadRes, respCipher)
@@ -126,6 +140,10 @@ object Playback {
 
         val innerBodyText = String(ub64(inner.optString("body")), Charsets.UTF_8)
         val data = JSONObject(innerBodyText).optJSONObject("data") ?: return null
+        return parseStream(data, "dx150-direct")
+    }
+
+    private fun parseStream(data: JSONObject, source: String): PlayInfo? {
         val streams = data.optJSONObject("streams") ?: return null
         val url = cleanStreamUrl(
             streams.optString("main").ifBlank { streams.optString("preview") }
@@ -144,8 +162,8 @@ object Playback {
 
         return PlayInfo(
             url = url,
-            source = "dx150-direct",
-            declaredDuration = data.optInt("duration", 0),
+            source = source,
+            declaredDuration = data.optInt("durationSeconds", data.optInt("duration", 0)),
             headers = headers
         )
     }
@@ -163,7 +181,7 @@ object Playback {
             .put("client_pub", b64u(clientPubRaw))
             .toString()
 
-        val hello = postJson("${Api.SITE}$DX_ENDPOINT", helloReq)
+        val hello = postJson("${site.url}$DX_ENDPOINT", helloReq)
         if (hello.optInt("v", 0) != 1 || hello.optString("type") != "hello") {
             throw IOException("握手响应异常")
         }
@@ -201,10 +219,10 @@ object Playback {
 
     private fun resolveViaLegacyApi(id: String, ep: Int): PlayInfo? {
         val request = Request.Builder()
-            .url("${Api.SITE}/api/videos/$id/play?ep=$ep")
+            .url("${site.url}/api/videos/$id/play?ep=$ep")
             .header("User-Agent", Api.UA)
             .header("Accept", "application/json, text/plain, */*")
-            .header("Referer", "${Api.SITE}/video/$id/")
+            .header("Referer", "${site.url}/video/$id/")
             .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("播放接口 HTTP ${response.code}")
@@ -226,8 +244,8 @@ object Playback {
             .post(body.toRequestBody(JSON_MEDIA))
             .header("User-Agent", Api.UA)
             .header("Accept", "application/json, text/plain, */*")
-            .header("Origin", Api.SITE)
-            .header("Referer", "${Api.SITE}/")
+            .header("Origin", site.url)
+            .header("Referer", "${site.url}/")
             .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("播放接口 HTTP ${response.code}")

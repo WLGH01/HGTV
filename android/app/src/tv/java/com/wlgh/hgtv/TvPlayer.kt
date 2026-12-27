@@ -69,8 +69,7 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import com.wlgh.hgtv.data.Episode
-import com.wlgh.hgtv.data.Playback
-import com.wlgh.hgtv.data.Store
+import com.wlgh.hgtv.data.adjacent
 import com.wlgh.hgtv.data.Video
 import com.wlgh.hgtv.ui.Amber
 import com.wlgh.hgtv.ui.AmberSoft
@@ -84,8 +83,7 @@ import com.wlgh.hgtv.ui.TextPrimary
 import com.wlgh.hgtv.ui.VideoResizeMode
 import com.wlgh.hgtv.ui.VideoSurface
 import com.wlgh.hgtv.ui.formatTime
-import com.wlgh.hgtv.ui.rememberExoPlayer
-import com.wlgh.hgtv.ui.setStream
+import com.wlgh.hgtv.ui.rememberEpisodePlayer
 import com.wlgh.hgtv.ui.speedLabel
 import kotlinx.coroutines.delay
 
@@ -93,8 +91,10 @@ private enum class TvPlayerPanel { NONE, CONTROLS, SPEED, EPISODES }
 
 @Composable
 internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
+    val api = LocalApi.current
     val context = LocalContext.current
-    val player = rememberExoPlayer()
+    val session = rememberEpisodePlayer(video.id)
+    val player = session.player
 
     val episodes = remember(video.episodes, video.episodeCount) {
         if (video.episodes.isNotEmpty()) {
@@ -106,7 +106,7 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
     val minEp = episodes.firstOrNull()?.num ?: 1
     val maxEp = episodes.lastOrNull()?.num ?: 1
 
-    var ep by remember { mutableIntStateOf(initialEp.coerceIn(minEp, maxEp)) }
+    var ep by remember { mutableIntStateOf(episodes.firstOrNull { it.num == initialEp }?.num ?: minEp) }
     var speed by remember { mutableFloatStateOf(1f) }
     var resizeMode by remember { mutableStateOf(VideoResizeMode.FIT) }
     var loading by remember { mutableStateOf(true) }
@@ -139,13 +139,13 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
 
     fun persistProgress() {
         val pos = player.currentPosition.coerceAtLeast(0L)
-        if (pos > 0L) {
-            Store.updateHistoryPosition(context, video.id, ep, pos)
+        if (pos > 0L && player.currentMediaItem?.mediaId == ep.toString()) {
+            api.store.updateHistoryPosition(context, video.id, ep, pos)
         }
     }
 
     fun switchEpisode(targetEp: Int) {
-        val clamped = targetEp.coerceIn(minEp, maxEp)
+        val clamped = episodes.firstOrNull { it.num == targetEp }?.num ?: return
         if (clamped == ep) {
             panel = TvPlayerPanel.NONE
             return
@@ -206,15 +206,14 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         autoNextCountdown = null
         panel = TvPlayerPanel.NONE
         player.pause()
-        val saved = Store.historyFor(context, video.id)
+        val saved = api.store.historyFor(context, video.id)
         val resumeMs = if (saved != null && saved.ep == ep && saved.positionMs > 5_000L) {
             saved.positionMs
         } else {
             0L
         }
-        runCatching { Playback.resolve(video.id, ep) }
-            .onSuccess { info ->
-                player.setStream(info.url, info.headers)
+        runCatching { session.select(ep) }
+            .onSuccess {
                 player.setPlaybackSpeed(speed)
                 player.prepare()
                 if (resumeMs > 0L) {
@@ -222,15 +221,24 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                     showToast("已续播至 ${formatTime(resumeMs)}")
                 }
                 player.play()
-                Store.addHistory(context, video, ep, resumeMs)
+                api.store.addHistory(context, video, ep, resumeMs)
             }
-            .onFailure { error = it.message ?: "播放地址解析失败" }
+            .onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                error = it.message ?: "播放地址解析失败"
+            }
         loading = false
         withFrameNanos { }
         if (error != null) {
             runCatching { retryFocus.requestFocus() }
         } else {
             runCatching { rootFocus.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(ep, isPlaying, loading, reloadNonce) {
+        if (isPlaying && !loading && player.currentMediaItem?.mediaId == ep.toString()) {
+            episodes.firstOrNull { it.num > ep }?.let { session.preload(it.num) }
         }
     }
 
@@ -242,6 +250,13 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
     val latestMaxEp by rememberUpdatedState(maxEp)
     DisposableEffect(player) {
         val listener = object : Player.Listener {
+            override fun onPlayerError(failure: androidx.media3.common.PlaybackException) {
+                if (player.currentMediaItem?.mediaId != latestEp.toString()) return
+                // 预取地址过期时仅回退一次，重新从当前站点请求本集。
+                if (session.usingPreload(latestEp)) reloadNonce++
+                else error = "播放失败，请重试（" + failure.errorCodeName + "）"
+            }
+
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
             }
@@ -261,7 +276,7 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         val count = autoNextCountdown ?: return@LaunchedEffect
         if (count <= 0) {
             autoNextCountdown = null
-            if (ep < maxEp) switchEpisode(ep + 1)
+            if (ep < maxEp) episodes.adjacent(ep, true)?.let { switchEpisode(it) }
         } else {
             delay(1000)
             if (autoNextCountdown == count) autoNextCountdown = count - 1
@@ -276,7 +291,7 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
             duration = player.duration.coerceAtLeast(0L)
             tick += 1
             if (tick % 10 == 0 && player.isPlaying && seekPosition > 3_000L) {
-                Store.updateHistoryPosition(context, video.id, ep, seekPosition)
+                api.store.updateHistoryPosition(context, video.id, ep, seekPosition)
             }
             delay(500)
         }
@@ -597,10 +612,10 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                     item { TvSmallButton("快退 30s") { seekBy(-30_000L) } }
                     item { TvSmallButton("快进 30s") { seekBy(30_000L) } }
                     item {
-                        TvSmallButton("上一集", enabled = ep > minEp) { switchEpisode(ep - 1) }
+                        TvSmallButton("上一集", enabled = ep > minEp) { episodes.adjacent(ep, false)?.let { switchEpisode(it) } }
                     }
                     item {
-                        TvSmallButton("下一集", enabled = ep < maxEp) { switchEpisode(ep + 1) }
+                        TvSmallButton("下一集", enabled = ep < maxEp) { episodes.adjacent(ep, true)?.let { switchEpisode(it) } }
                     }
                     item {
                         TvSmallButton("选集 $ep/${episodes.size}") {

@@ -7,11 +7,9 @@ import org.json.JSONObject
 /**
  * 本地收藏 / 观看历史。纯 SharedPreferences，不依赖账号。
  */
-object Store {
-    private const val PREFS = "hgtv_store"
-    private const val KEY_FAVORITES = "favorites"
-    private const val KEY_HISTORY = "history"
-    private const val KEY_UI_SCALE = "ui_scale_v3"
+class Store(site: Site) {
+    private val favoritesKey = site.storageKey("favorites")
+    private val historyKey = site.storageKey("history")
 
     data class Favorite(
         val id: String,
@@ -28,11 +26,8 @@ object Store {
         val positionMs: Long = 0L
     )
 
-    private fun prefs(context: Context) =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-
     fun favorites(context: Context): List<Favorite> {
-        val raw = prefs(context).getString(KEY_FAVORITES, "[]") ?: "[]"
+        val raw = prefs(context).getString(favoritesKey, "[]") ?: "[]"
         return runCatching {
             val array = JSONArray(raw)
             (0 until array.length()).mapNotNull { index ->
@@ -69,12 +64,12 @@ object Store {
                     .put("cover", item.cover)
             )
         }
-        prefs(context).edit().putString(KEY_FAVORITES, array.toString()).apply()
+        prefs(context).edit().putString(favoritesKey, array.toString()).apply()
         return added
     }
 
     fun history(context: Context): List<History> {
-        val raw = prefs(context).getString(KEY_HISTORY, "[]") ?: "[]"
+        val raw = prefs(context).getString(historyKey, "[]") ?: "[]"
         return runCatching {
             val array = JSONArray(raw)
             (0 until array.length()).mapNotNull { index ->
@@ -139,16 +134,22 @@ object Store {
                     .put("pos", item.positionMs)
             )
         }
-        prefs(context).edit().putString(KEY_HISTORY, array.toString()).apply()
+        prefs(context).edit().putString(historyKey, array.toString()).apply()
     }
 
     fun clearHistory(context: Context) {
-        prefs(context).edit().remove(KEY_HISTORY).apply()
+        prefs(context).edit().remove(historyKey).apply()
     }
 
-    fun uiScale(context: Context): Float = prefs(context).getFloat(KEY_UI_SCALE, 1.2f)
-
-    fun setUiScale(context: Context, scale: Float) {
-        prefs(context).edit().putFloat(KEY_UI_SCALE, scale.coerceIn(0.6f, 1.5f)).apply()
+    companion object {
+        private fun prefs(context: Context) = context.getSharedPreferences("hgtv_store", Context.MODE_PRIVATE)
+        fun site(context: Context) = Site.fromCode(prefs(context).getString("site", null))
+        fun setSite(context: Context, site: Site) = prefs(context).edit().putString("site", site.code).apply()
+        fun preload(context: Context) = prefs(context).getBoolean("preload", true)
+        fun setPreload(context: Context, enabled: Boolean) = prefs(context).edit().putBoolean("preload", enabled).apply()
+        fun uiScale(context: Context): Float = prefs(context).getFloat("ui_scale_v3", 1.2f)
+        fun setUiScale(context: Context, scale: Float) {
+            prefs(context).edit().putFloat("ui_scale_v3", scale.coerceIn(0.6f, 1.5f)).apply()
+        }
     }
 }

@@ -97,6 +97,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.wlgh.hgtv.data.Site
 import com.wlgh.hgtv.data.Api
 import com.wlgh.hgtv.data.CoverLoader
 import com.wlgh.hgtv.data.VideoPage
@@ -130,6 +131,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private sealed interface TvRoute {
+    data class Book(val reading: Reading) : TvRoute
     data object Home : TvRoute
     data class Detail(val id: String, val title: String) : TvRoute
     data class Player(val video: Video, val ep: Int) : TvRoute
@@ -143,15 +145,16 @@ private class TvListState(request: suspend (Int) -> VideoPage) {
     var returnTo: String? = null
 }
 
-private class TvChannel(route: String) {
+private class TvChannel(api: Api, route: String) {
     private val firstPageLock = Mutex()
     private var first: Pair<VideoPage, VideoPage>? = null
 
-    val tabs = List(3) { tab ->
+    val tabs = api.site.sorts.mapIndexed { tab, (_, sort) ->
         TvListState { page ->
-            if (page == 1) {
+            if (api.site != Site.HG) api.channel(route, sort, page)
+            else if (page == 1) {
                 val pages = firstPageLock.withLock {
-                    first ?: Api.channelFirstPages(route).also { first = it }
+                    first ?: api.channelFirstPages(route).also { first = it }
                 }
                 when (tab) {
                     0 -> pages.first
@@ -159,20 +162,23 @@ private class TvChannel(route: String) {
                     else -> VideoPage(pickFeatured(pages.first.items, pages.second.items), 1, 1)
                 }
             } else {
-                Api.channel(route, if (tab == 0) "latest" else "hot", page)
+                api.channel(route, if (tab == 0) "latest" else "hot", page)
             }
         }
     }
 }
 
-private class TvBrowseState {
-    val short = TvChannel("ai-duanju")
-    val comic = TvChannel("ai-manju")
+private class TvBrowseState(api: Api) {
+    val channels = api.site.channels.associate { it.path to TvChannel(api, it.path) }
+    val books = api.site.books.associateWith { book -> TvListState { api.books(book.path, it) } }
+    val updates = TvListState { api.channel("updates", "new", it) }
+    var sourceHome by mutableStateOf<com.wlgh.hgtv.data.SiteHome?>(null)
+    var day by mutableIntStateOf(0)
     val originals = listOf("all", "duanju", "manju").map { kind ->
-        TvListState { page -> Api.originalChannel(kind, page) }
+        TvListState { page -> api.originalChannel(kind, page) }
     }
     val ranks = listOf("hot", "recommend", "potential").associateWith { type ->
-        TvListState { page -> Api.ranks(type, page, 60) }
+        TvListState { page -> api.ranks(type, page, 60) }
     }
     var rankType by mutableStateOf("hot")
     var catTrend by mutableIntStateOf(0)
@@ -200,13 +206,13 @@ private suspend fun <T> optionalList(request: suspend () -> List<T>): List<T> = 
     emptyList()
 }
 
-private suspend fun loadHome(knownTopics: List<Topic>?) = withContext(Dispatchers.IO) {
-    val featured = async { optionalList { Api.featured(20) } }
-    val latest = async { optionalList { Api.category("ai-duanju", 1, 20, "latest").items } }
-    val hot = async { optionalList { Api.category("ai-duanju", 1, 20, "hot").items } }
-    val original = async { optionalList { Api.original(1, 20).items } }
-    val topics = async { knownTopics ?: optionalList { Api.topics() } }
-    val tags = async { optionalList { Api.tagCategories().flatMap { it.tags }.take(24) } }
+private suspend fun loadHome(api: Api, knownTopics: List<Topic>?) = withContext(Dispatchers.IO) {
+    val featured = async { optionalList { api.featured(20) } }
+    val latest = async { optionalList { api.category("ai-duanju", 1, 20, "latest").items } }
+    val hot = async { optionalList { api.category("ai-duanju", 1, 20, "hot").items } }
+    val original = async { optionalList { api.original(1, 20).items } }
+    val topics = async { knownTopics ?: optionalList { api.topics() } }
+    val tags = async { optionalList { api.tagCategories().flatMap { it.tags }.take(24) } }
     val feed = TvHomeData(featured.await(), latest.await(), hot.await(), original.await(), tags.await())
     val sections = topics.await()
     check(feed.featured.isNotEmpty() || feed.latest.isNotEmpty() || feed.hot.isNotEmpty() ||
@@ -216,22 +222,24 @@ private suspend fun loadHome(knownTopics: List<Topic>?) = withContext(Dispatcher
     feed to sections
 }
 
-private data class TvNavItem(val label: String, val icon: ImageVector)
+private data class TvNavItem(val label: String, val icon: ImageVector, val route: String)
 
 /** 大屏基础缩放：TV 版原始设计偏大，统一缩到约 78%，用户比例设置在此基础上再乘。 */
 private const val TV_BASE_SCALE = 0.78f
 
-private val TV_NAV = listOf(
-    TvNavItem("首页", Icons.Filled.Home),
-    TvNavItem("短剧", Icons.Filled.PlayArrow),
-    TvNavItem("漫剧", Icons.Filled.PlayArrow),
-    TvNavItem("原创", Icons.Filled.Star),
-    TvNavItem("排行榜", Icons.Filled.Star),
-    TvNavItem("专题", Icons.AutoMirrored.Filled.List),
-    TvNavItem("搜索", Icons.Filled.Search),
-    TvNavItem("我的", Icons.Filled.Person),
-    TvNavItem("设置", Icons.Filled.Settings)
-)
+private fun tvNavigation(site: Site) = buildList {
+    add(TvNavItem("首页", Icons.Filled.Home, "home"))
+    site.channels.forEach { add(TvNavItem(it.title, Icons.Filled.PlayArrow, it.path)) }
+    if (site == Site.HG) add(TvNavItem("原创", Icons.Filled.Star, "original"))
+    if (site == Site.PEACH) add(TvNavItem("最近更新", Icons.Filled.PlayArrow, "updates"))
+    site.books.forEach { add(TvNavItem(it.title, Icons.AutoMirrored.Filled.List, it.path)) }
+    add(TvNavItem("排行榜", Icons.Filled.Star, "rank"))
+    if (site != Site.NINE) add(TvNavItem("专题", Icons.AutoMirrored.Filled.List, "topics"))
+    if (site != Site.HG) add(TvNavItem("标签", Icons.AutoMirrored.Filled.List, "tags"))
+    add(TvNavItem("搜索", Icons.Filled.Search, "search"))
+    add(TvNavItem("我的", Icons.Filled.Person, "mine"))
+    add(TvNavItem("设置", Icons.Filled.Settings, "settings"))
+}
 
 @Composable
 fun AppRoot() {
@@ -253,8 +261,9 @@ fun AppRoot() {
 
 @Composable
 private fun TvRoot(scale: Float, onScaleChange: (Float) -> Unit) {
+    val api = LocalApi.current
     val backStack = remember { mutableStateListOf<TvRoute>(TvRoute.Home) }
-    val browse = remember { TvBrowseState() }
+    val browse = remember { TvBrowseState(api) }
     var homeNav by remember { mutableIntStateOf(0) }
 
     fun push(route: TvRoute) {
@@ -268,7 +277,9 @@ private fun TvRoot(scale: Float, onScaleChange: (Float) -> Unit) {
     }
 
     when (val current = backStack.last()) {
+        is TvRoute.Book -> Reader(current.reading, ::pop)
         TvRoute.Home -> TvHome(
+            onBook = { push(TvRoute.Book(it)) },
             nav = homeNav,
             browse = browse,
             onNav = { homeNav = it },
@@ -276,10 +287,10 @@ private fun TvRoot(scale: Float, onScaleChange: (Float) -> Unit) {
             onScaleChange = onScaleChange,
             onVideo = { push(TvRoute.Detail(it.id, it.title)) },
             onTopic = { slug, title ->
-                push(TvRoute.Listing(title, TvListState { Api.topicVideos(slug, it) }))
+                push(TvRoute.Listing(title, TvListState { api.topicVideos(slug, it) }))
             },
             onTag = { slug, title ->
-                push(TvRoute.Listing("# $title", TvListState { Api.tagVideos(slug, it) }))
+                push(TvRoute.Listing("# $title", TvListState { api.tagVideos(slug, it) }))
             }
         )
         is TvRoute.Detail -> TvDetail(
@@ -289,7 +300,7 @@ private fun TvRoot(scale: Float, onScaleChange: (Float) -> Unit) {
             onPlay = { video, ep -> push(TvRoute.Player(video, ep)) },
             onOpen = { push(TvRoute.Detail(it.id, it.title)) },
             onTag = { keyword ->
-                push(TvRoute.Listing("# $keyword", TvListState { Api.search(keyword, it) }))
+                push(TvRoute.Listing("# $keyword", TvListState { api.search(keyword, it) }))
             }
         )
         is TvRoute.Player -> TvPlayer(
@@ -325,6 +336,7 @@ internal fun Modifier.tvKey(onClick: () -> Unit): Modifier = this
 
 @Composable
 private fun TvHome(
+    onBook: (Reading) -> Unit,
     nav: Int,
     browse: TvBrowseState,
     onNav: (Int) -> Unit,
@@ -334,10 +346,15 @@ private fun TvHome(
     onTopic: (String, String) -> Unit,
     onTag: (String, String) -> Unit
 ) {
+    val api = LocalApi.current
+    val menu = remember { tvNavigation(api.site) }
+    val route = menu[nav].route
+    val book = api.site.books.firstOrNull { it.path == route }
     var history by remember { mutableStateOf<List<Store.History>>(emptyList()) }
     var favorites by remember { mutableStateOf<List<Store.Favorite>>(emptyList()) }
     var loading by remember(nav) {
-        mutableStateOf((nav == 0 && browse.home == null) || (nav == 5 && browse.topics == null) || nav == 7)
+        mutableStateOf((route == "home" && browse.home == null && browse.sourceHome == null) ||
+            (route == "topics" && browse.topics == null) || route == "mine")
     }
     var error by remember(nav) { mutableStateOf<String?>(null) }
     val context = LocalContext.current
@@ -347,15 +364,19 @@ private fun TvHome(
         loading = true
         error = null
         try {
-            when (nav) {
-                0 -> {
-                    val (feed, topics) = loadHome(browse.topics)
+            when (route) {
+                "home" -> if (api.site != Site.HG) {
+                    val home = api.home()
+                    browse.sourceHome = home
+                    browse.day = home.today
+                } else {
+                    val (feed, topics) = loadHome(api, browse.topics)
                     browse.home = feed
                     if (topics.isNotEmpty()) browse.topics = topics
                 }
-                5 -> browse.topics = withContext(Dispatchers.IO) { Api.topics() }
-                7 -> {
-                    val lists = withContext(Dispatchers.IO) { Store.history(context) to Store.favorites(context) }
+                "topics" -> browse.topics = withContext(Dispatchers.IO) { api.topics() }
+                "mine" -> {
+                    val lists = withContext(Dispatchers.IO) { api.store.history(context) to api.store.favorites(context) }
                     history = lists.first
                     favorites = lists.second
                 }
@@ -370,7 +391,7 @@ private fun TvHome(
     }
 
     Row(Modifier.fillMaxSize().background(Bg)) {
-        TvRail(TV_NAV, nav, onNav)
+        TvRail(menu, nav, onNav)
         Column(
             Modifier.weight(1f).fillMaxHeight().padding(horizontal = 22.dp, vertical = 14.dp)
         ) {
@@ -384,7 +405,7 @@ private fun TvHome(
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    TV_NAV[nav].label,
+                    menu[nav].label,
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Black,
                     color = TextPrimary
@@ -404,33 +425,67 @@ private fun TvHome(
                         Text(error.orEmpty(), color = Danger, fontSize = 15.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         TvSmallButton("重新加载") { retry++ }
                     }
-                    nav == 0 -> browse.home?.let { home ->
+                    route == "home" && api.site != Site.HG -> browse.sourceHome?.let { home ->
+                        val rowSpec = LocalBringIntoViewSpec.current
+                        CompositionLocalProvider(LocalBringIntoViewSpec provides HomeVerticalScrollSpec) {
+                            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                fun LazyListScope.shelf(title: String, videos: List<Video>) = item {
+                                    CompositionLocalProvider(LocalBringIntoViewSpec provides rowSpec) {
+                                        TvSection(title, videos, onVideo)
+                                    }
+                                }
+                                if (home.picks.isNotEmpty()) shelf(if (api.site == Site.NINE) "官方推荐" else "精选推荐", home.picks)
+                                if (home.days.isNotEmpty()) item {
+                                    Column {
+                                        Text("追剧日历", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            contentPadding = PaddingValues(6.dp)) {
+                                            rowItemsIndexed(home.days) { i, day ->
+                                                TvSmallButton(day.title, selected = browse.day == i) { browse.day = i }
+                                            }
+                                        }
+                                        CompositionLocalProvider(LocalBringIntoViewSpec provides rowSpec) {
+                                            key(browse.day) { TvPosterRow(home.days[browse.day].videos, onVideo) }
+                                        }
+                                    }
+                                }
+                                home.shelves.forEach { shelf(it.title, it.videos) }
+                                if (api.site == Site.PEACH) item {
+                                    SiteContent({ api.topics() }) { TvTopicRow(it, onTopic) }
+                                }
+                            }
+                        }
+                    }
+                    route == "home" -> browse.home?.let { home ->
                         TvHomeFeed(
                             home.featured, home.latest, home.hot, home.original, home.tags,
                             browse.topics.orEmpty(), browse.homeTrend,
                             { browse.homeTrend = it }, onVideo, onTopic, onTag
                         )
                     }
-                    nav == 1 || nav == 2 -> {
-                        val channel = if (nav == 1) browse.short else browse.comic
+                    route in browse.channels -> {
+                        val channel = browse.channels.getValue(route)
                         TvCategoryPage(channel, browse.catTrend, { browse.catTrend = it }, onVideo)
                     }
-                    nav == 3 -> Column(Modifier.fillMaxSize()) {
+                    book != null -> TvVideoGrid(browse.books.getValue(book), { onBook(book.openBook(it)) })
+                    route == "updates" -> TvVideoGrid(browse.updates, onVideo)
+                    route == "tags" -> SiteTags(onTag)
+                    route == "original" -> Column(Modifier.fillMaxSize()) {
                         TvTabRow(listOf("全部原创", "原创短剧", "原创漫剧"), browse.originalTab) {
                             browse.originalTab = it
                         }
                         Spacer(Modifier.height(12.dp))
                         TvVideoGrid(browse.originals[browse.originalTab], onVideo, Modifier.weight(1f))
                     }
-                    nav == 4 -> TvRankPage(
+                    route == "rank" -> TvRankPage(
                         browse.rankType,
                         browse.ranks.getValue(browse.rankType),
                         { browse.rankType = it },
                         onVideo
                     )
-                    nav == 5 -> TvTopics(browse.topics.orEmpty(), onTopic)
-                    nav == 6 -> TvSearchPage(browse, onVideo, onTag)
-                    nav == 7 -> TvMine(history, favorites, onVideo)
+                    route == "topics" -> TvTopics(browse.topics.orEmpty(), onTopic)
+                    route == "search" -> TvSearchPage(browse, onVideo, onTag)
+                    route == "mine" -> TvMine(history, favorites, onVideo)
                     else -> TvSettings(scale, onScaleChange)
                 }
             }
@@ -508,7 +563,7 @@ private fun TvCategoryPage(
     onVideo: (Video) -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
-        TvTabRow(listOf("最近更新", "当前热播", "精选推荐"), trend, onTrend)
+        TvTabRow(LocalApi.current.site.sorts.map { it.first }, trend, onTrend)
         Spacer(Modifier.height(12.dp))
         TvVideoGrid(channel.tabs[trend], onVideo, Modifier.weight(1f))
     }
@@ -523,7 +578,7 @@ private fun TvRankPage(
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf("热播榜" to "hot", "推荐榜" to "recommend", "潜力榜" to "potential")
+            LocalApi.current.site.ranks
                 .forEach { (label, value) ->
                     TvSmallButton(label, selected = rankType == value) { onType(value) }
                 }
@@ -539,13 +594,14 @@ private fun TvSearchPage(
     onVideo: (Video) -> Unit,
     onTag: (String, String) -> Unit
 ) {
+    val api = LocalApi.current
     val query = browse.query
     val hotTags = browse.home?.tags.orEmpty()
     val results = browse.search
 
     fun search() {
         val keyword = query.trim()
-        browse.search = if (keyword.isBlank()) null else TvListState { page -> Api.search(keyword, page, 48) }
+        browse.search = if (keyword.isBlank()) null else TvListState { page -> api.search(keyword, page, 48) }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -672,6 +728,7 @@ private fun TvVideoGrid(
 
 @Composable
 private fun PrefetchCovers(videos: List<Video>, ahead: Int, lastVisible: () -> Int?) {
+    val api = LocalApi.current
     // 快速连按只预读停下来的下一行，滚动时只观察索引，不让网格逐帧重组。
     LaunchedEffect(videos, ahead, lastVisible) {
         snapshotFlow(lastVisible).collectLatest { last ->
@@ -679,7 +736,7 @@ private fun PrefetchCovers(videos: List<Video>, ahead: Int, lastVisible: () -> I
             delay(80)
             coroutineScope {
                 for (index in (last + 1)..minOf(last + ahead, videos.lastIndex)) {
-                    launch { CoverLoader.load(videos[index].cover) }
+                    launch { CoverLoader.load(api.site, videos[index].cover) }
                 }
             }
         }
@@ -795,6 +852,7 @@ private fun TvVideoCard(
 
 @Composable
 private fun TvRail(items: List<TvNavItem>, selected: Int, onSelect: (Int) -> Unit) {
+    val api = LocalApi.current
     val first = remember { FocusRequester() }
     Column(
         Modifier
@@ -813,11 +871,11 @@ private fun TvRail(items: List<TvNavItem>, selected: Int, onSelect: (Int) -> Uni
                     .background(Amber)
                     .padding(horizontal = 7.dp, vertical = 2.dp)
             ) {
-                Text("HG", color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                Text(api.site.code, color = Color.Black, fontSize = 13.sp, fontWeight = FontWeight.Black)
             }
             Spacer(Modifier.width(8.dp))
             Column {
-                Text("黄果解析", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Black)
+                Text(api.site.title, color = TextPrimary, fontSize = if (api.site == Site.NINE) 14.sp else 17.sp, fontWeight = FontWeight.Black)
                 Text("TV 原生版", color = Muted, fontSize = 10.sp)
             }
         }
@@ -1102,11 +1160,26 @@ private fun TvMine(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TvSettings(scale: Float, onScaleChange: (Float) -> Unit) {
+    val api = LocalApi.current
     val options = listOf(
         0.6f, 0.7f, 0.8f, 0.9f, 1f,
         1.1f, 1.2f, 1.3f, 1.4f, 1.5f
     )
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        val switch = LocalSwitchSite.current
+        val context = LocalContext.current
+        var preload by remember { mutableStateOf(Store.preload(context)) }
+        Text("数据源", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(8.dp)) {
+            Site.entries.forEach { site ->
+                TvSmallButton(site.title, selected = site == api.site) { if (site != api.site) switch(site) }
+            }
+        }
+        TvSmallButton(if (preload) "预加载下一集 · 已开启" else "预加载下一集 · 已关闭", selected = preload) {
+            preload = !preload
+            Store.setPreload(context, preload)
+        }
+        Spacer(Modifier.height(18.dp))
         UpdatePanel()
         Spacer(Modifier.height(18.dp))
         Text("界面比例", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -1140,6 +1213,7 @@ private fun TvDetail(
     onOpen: (Video) -> Unit,
     onTag: (String) -> Unit
 ) {
+    val api = LocalApi.current
     val context = LocalContext.current
     var video by remember { mutableStateOf<Video?>(null) }
     var related by remember { mutableStateOf<List<Video>>(emptyList()) }
@@ -1154,14 +1228,14 @@ private fun TvDetail(
     LaunchedEffect(id) {
         loading = true
         error = null
-        savedHistory = Store.historyFor(context, id)
-        favorite = Store.isFavorite(context, id)
-        runCatching { Api.detail(id) }
+        savedHistory = api.store.historyFor(context, id)
+        favorite = api.store.isFavorite(context, id)
+        runCatching { api.detail(id) }
             .onSuccess { video = it }
             .onFailure { error = it.message }
-        runCatching { Api.related(id) }
-            .onSuccess { list -> related = list.filter { it.id != id }.take(12) }
         loading = false
+        runCatching { api.related(id) }
+            .onSuccess { list -> related = list.filter { it.id != id }.take(12) }
     }
     LaunchedEffect(video) {
         if (video != null) {
@@ -1284,7 +1358,7 @@ private fun TvDetail(
                             focusRequester = playFocus
                         ) { onPlay(v, primaryEp) }
                         TvAction(if (favorite) "已收藏" else "收藏") {
-                            favorite = Store.toggleFavorite(context, v)
+                            favorite = api.store.toggleFavorite(context, v)
                         }
                     }
                 }

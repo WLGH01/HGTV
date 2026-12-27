@@ -74,13 +74,14 @@ object CoverLoader {
         scope.launch { trimDisk(dir) }
     }
 
-    fun peek(url: String): Bitmap? = cache.get(url)
+    fun peek(site: Site, url: String): Bitmap? = cache.get(site.storageKey(url))
 
-    suspend fun load(url: String): Bitmap? {
+    suspend fun load(site: Site, url: String): Bitmap? {
         if (url.isBlank()) return null
-        peek(url)?.let { return it }
+        val key = site.storageKey(url)
+        peek(site, url)?.let { return it }
         val request = synchronized(inFlight) {
-            inFlight.getOrPut(url) { Pending(scope.async { fetch(url) }) }
+            inFlight.getOrPut(key) { Pending(scope.async { fetch(site, url, key) }) }
                 .also { it.readers++ }
         }
         try {
@@ -88,33 +89,33 @@ object CoverLoader {
         } finally {
             val unused = synchronized(inFlight) {
                 request.readers--
-                if (request.readers == 0) inFlight.remove(url) else null
+                if (request.readers == 0) inFlight.remove(key) else null
             }
             unused?.task?.cancel()
         }
     }
 
-    private suspend fun fetch(url: String): Bitmap? {
-        cache.get(url)?.let { return it }
-        val cached = readDisk(url)?.let { decodeScaled(it) }
+    private suspend fun fetch(site: Site, url: String, key: String): Bitmap? {
+        cache.get(key)?.let { return it }
+        val cached = readDisk(key)?.let { decodeScaled(it) }
         val bitmap = cached ?: run {
-            val raw = download(url) ?: return null
+            val raw = download(site, url) ?: return null
             val bytes = if (isImage(raw)) raw else decrypt(raw) ?: return null
             val decoded = decodeScaled(bytes) ?: return null
-            writeDisk(url, bytes)
+            writeDisk(key, bytes)
             decoded
         }
         if (isTv) bitmap.prepareToDraw()
-        cache.put(url, bitmap)
+        cache.put(key, bitmap)
         return bitmap
     }
 
-    private suspend fun download(url: String): ByteArray? = suspendCancellableCoroutine { result ->
+    private suspend fun download(site: Site, url: String): ByteArray? = suspendCancellableCoroutine { result ->
         val call = try {
             client.newCall(Request.Builder()
                 .url(url)
                 .header("User-Agent", Api.UA)
-                .header("Referer", Api.SITE + "/")
+                .header("Referer", site.url + "/")
                 .build())
         } catch (_: IllegalArgumentException) {
             result.resume(null)

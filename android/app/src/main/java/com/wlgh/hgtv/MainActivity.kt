@@ -4,12 +4,19 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.compose.runtime.*
+import com.wlgh.hgtv.data.Api
+import com.wlgh.hgtv.data.Site
+import com.wlgh.hgtv.data.Store
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.wlgh.hgtv.data.CoverLoader
 import com.wlgh.hgtv.ui.HgTheme
+
+val LocalApi = staticCompositionLocalOf<Api> { error("未选择数据源") }
+val LocalSwitchSite = staticCompositionLocalOf<(Site) -> Unit> { error("未初始化设置") }
 
 /**
  * 原生入口。手机与 TV 的界面分别在 flavor source set 的 AppRoot() 中实现：
@@ -34,8 +41,16 @@ class MainActivity : ComponentActivity() {
         Updates.observeInstallation(this)
         Updates.check(applicationContext, automatic = true)
         setContent {
-            HgTheme {
-                AppRoot()
+            var selected by remember { mutableStateOf(Store.site(applicationContext)) }
+            // 每个站点有独立的导航、缓存和协程生命周期，切换后从新首页开始。
+            key(selected) {
+                val api = remember { Api(selected) }
+                CompositionLocalProvider(LocalApi provides api, LocalSwitchSite provides { site ->
+                    Store.setSite(applicationContext, site)
+                    selected = site
+                }) {
+                    HgTheme { AppRoot() }
+                }
             }
         }
     }

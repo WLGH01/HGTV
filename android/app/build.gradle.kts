@@ -12,7 +12,7 @@ android {
         minSdk = 21
         targetSdk = 35
         versionCode = providers.gradleProperty("hgtvVersionCode").orNull?.toInt() ?: 13
-        versionName = "2.3.3"
+        versionName = "2.4.0"
     }
 
     buildFeatures {

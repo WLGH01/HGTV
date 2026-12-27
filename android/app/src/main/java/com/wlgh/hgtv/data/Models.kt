@@ -47,3 +47,7 @@ data class PlayInfo(
     val declaredDuration: Int = 0,
     val headers: Map<String, String> = emptyMap()
 )
+
+/** 以源站实际选集顺序为准，跳过缺集。 */
+fun List<Episode>.adjacent(current: Int, forward: Boolean): Int? =
+    if (forward) firstOrNull { it.num > current }?.num else lastOrNull { it.num < current }?.num

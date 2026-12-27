@@ -31,9 +31,10 @@ fun CoverImage(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop
 ) {
-    var bitmap by remember(url) { mutableStateOf(CoverLoader.peek(url)) }
+    val site = com.wlgh.hgtv.LocalApi.current.site
+    var bitmap by remember(url) { mutableStateOf(CoverLoader.peek(site, url)) }
     if (bitmap == null && url.isNotBlank()) {
-        LaunchedEffect(url) { bitmap = CoverLoader.load(url) }
+        LaunchedEffect(url) { bitmap = CoverLoader.load(site, url) }
     }
     val imageModifier = if (BuildConfig.FLAVOR == "tv") {
         Modifier.fillMaxSize()
@@ -62,7 +63,7 @@ fun CoverImage(
             )
         } else {
             Text(
-                "HGTV",
+                site.code,
                 color = Color(0xFF2B3040),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold

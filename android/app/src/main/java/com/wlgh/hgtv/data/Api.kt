@@ -14,14 +14,17 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
-/**
- * 源站 JSON 接口。网页版是浏览器直连 + CORS；原生端没有 CORS 限制，直接请求即可。
- * 注意：站点 2026-11 后只剩 ai-duanju / ai-manju 两个分类，排序只支持 latest / hot。
- */
-object Api {
-    const val SITE = "https://huangguoai.io"
-    const val UA =
-        "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+/** 每次切换创建独立的站点客户端，旧请求始终绑定原站点。 */
+class Api(val site: Site) {
+    val store = Store(site)
+    val playback by lazy { Playback(site) }
+    private val pages = SitePages(site)
+    private val SITE = site.url
+
+    companion object {
+        const val UA =
+            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+    }
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -57,6 +60,24 @@ object Api {
     /** 把 HTML 解析等 CPU 工作也放到 IO 线程，避免卡住界面。 */
     private suspend fun <T> io(block: suspend () -> T): T = withContext(Dispatchers.IO) { block() }
 
+    suspend fun home(): SiteHome = io { pages.home(getText("$SITE/")) }
+
+    private suspend fun listing(path: String, page: Int, kind: String = "video"): VideoPage = io {
+        val suffix = when {
+            page == 1 -> ""
+            site == Site.NINE -> "page/$page/"
+            else -> "$page/"
+        }
+        pages.page(getText("$SITE/$path/$suffix"), page, path, kind)
+    }
+
+    suspend fun books(path: String, page: Int) =
+        listing(path, page, if (path == "manhua") "comic" else "novel")
+
+    suspend fun chapter(path: String, number: Int) = io {
+        pages.chapter(getText("$SITE/$path/$number/"), path)
+    }
+
     /** 首页精选推荐：站点 /recommend 页是服务端渲染，直接解析卡片。 */
     suspend fun featured(limit: Int = 20): List<Video> =
         io { parseHtmlVideoCards(getText("$SITE/recommend")).take(limit) }
@@ -70,6 +91,13 @@ object Api {
      * route: ai-duanju / ai-manju；tab: latest / hot；每页 39 条。
      */
     suspend fun channel(route: String, tab: String, page: Int): VideoPage = io {
+        if (site != Site.HG) {
+            if (tab == "new" || route == "updates") return@io listing(route, page)
+            val scope = if (site == Site.NINE) "category" else "ninechannel"
+            val filter = site.channels.first { it.path == route }.filter
+            val html = getText("$SITE/api/list/fragment?scope=$scope&key=$filter&sort=$tab&page=$page")
+            return@io pages.page(html, page, route)
+        }
         val url = when {
             page <= 1 -> "$SITE/$route/"
             tab == "hot" -> "$SITE/$route/hot/$page/"
@@ -150,6 +178,10 @@ object Api {
 
     /** 标签筛选：站点只有 /tag/{slug}/ 页面，解析服务端渲染卡片。 */
     suspend fun tagVideos(slug: String, page: Int, size: Int = 50): VideoPage = io {
+        if (site != Site.HG) {
+            val path = if (site == Site.NINE) "biaoqian" else "tag"
+            return@io listing("$path/$slug", page)
+        }
         val url = if (page <= 1) "$SITE/tag/$slug/" else "$SITE/tag/$slug/page/$page/"
         val html = getText(url)
         val items = parseHtmlVideoCards(html).take(size)
@@ -172,6 +204,9 @@ object Api {
 
     /** 热门标签分类。 */
     suspend fun tagCategories(): List<TagCategory> {
+        if (site == Site.NINE) return io {
+            listOf(TagCategory("热门标签", pages.tags(getText("$SITE/biaoqian/"))))
+        }
         val data = getJson("/api/tags").optJSONObject("data") ?: return emptyList()
         val categories = data.optJSONArray("categories") ?: return emptyList()
         val out = ArrayList<TagCategory>(categories.length())
@@ -218,6 +253,12 @@ object Api {
     )
 
     suspend fun ranks(type: String, page: Int, size: Int = 50): VideoPage {
+        if (site == Site.NINE) return listing("paihang", page)
+        if (site == Site.PEACH) return listing(when (type) {
+            "recommend" -> "rankings/week"
+            "potential" -> "rankings/rising"
+            else -> "rankings"
+        }, page)
         val data = getJson("/api/ranks/$type?page=$page&size=$size").optJSONObject("data")
             ?: return VideoPage(emptyList(), 1, 1)
         val arr = data.optJSONArray("items") ?: JSONArray()
@@ -233,6 +274,14 @@ object Api {
         val data = getJson("/api/videos/${enc(id)}").optJSONObject("data")
             ?: throw IOException("详情为空")
         val video = parseVideo(data)
+        if (site != Site.HG) return io {
+            val category = data.optJSONArray("breadcrumb")?.optJSONObject(0)?.optString("url")?.trim('/')
+            val route = if (site == Site.PEACH) "drama"
+                else site.channels.firstOrNull { it.path == category }?.path ?: "duanju"
+            val episodes = pages.episodes(getText("$SITE/$route/${enc(id)}/"))
+                .ifEmpty { parseEpisodes(data) }.ifEmpty { listOf(Episode(1)) }
+            video.copy(episodes = episodes, episodeCount = episodes.size, remarks = "共 ${episodes.size} 集")
+        }
         val episodes = parseEpisodes(data)
         return video.copy(
             episodes = episodes.ifEmpty {
@@ -242,6 +291,7 @@ object Api {
     }
 
     suspend fun topics(): List<Topic> {
+        if (site == Site.PEACH) return io { pages.topics(getText("$SITE/topics/")) }
         val data = getJson("/api/topics").optJSONObject("data") ?: return emptyList()
         val arr = data.optJSONArray("items") ?: return emptyList()
         val out = ArrayList<Topic>(arr.length())
@@ -258,6 +308,7 @@ object Api {
     }
 
     suspend fun topicVideos(slug: String, page: Int, size: Int = 50): VideoPage {
+        if (site == Site.PEACH) return listing("topic/$slug", page)
         val data = getJson("/api/topics/${enc(slug)}?page=$page&size=$size").optJSONObject("data")
             ?: return VideoPage(emptyList(), 1, 1)
         val videos = data.optJSONObject("videos") ?: return VideoPage(emptyList(), 1, 1)

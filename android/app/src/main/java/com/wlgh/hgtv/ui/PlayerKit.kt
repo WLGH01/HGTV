@@ -37,7 +37,13 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.wlgh.hgtv.R
+import com.wlgh.hgtv.LocalApi
 import com.wlgh.hgtv.data.Api
+import com.wlgh.hgtv.data.Store
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.preload.DefaultPreloadManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f)
 
@@ -52,47 +58,79 @@ fun speedLabel(speed: Float): String = when {
     else -> "${speed}x"
 }
 
-@Composable
-fun rememberExoPlayer(): ExoPlayer {
-    val context = LocalContext.current
-    val player = remember {
-        val dataSourceFactory = DefaultHttpDataSource.Factory()
+@OptIn(UnstableApi::class)
+internal class EpisodePlayer(context: android.content.Context, private val api: Api, private val id: String) {
+    private var current = 0
+    private var pending: MediaItem? = null
+    private var playing: MediaItem? = null
+    private val builder = if (Store.preload(context)) DefaultPreloadManager.Builder(context) { episode ->
+        if (episode == current) null else DefaultPreloadManager.Status(
+            DefaultPreloadManager.Status.STAGE_LOADED_FOR_DURATION_MS, 3000L
+        )
+    } else null
+    val player = (builder?.buildExoPlayer() ?: ExoPlayer.Builder(context).build()).apply {
+        setAudioAttributes(
+            AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
+            true
+        )
+    }
+    private val manager = builder?.build()
+
+    private suspend fun source(episode: Int): MediaSource {
+        val info = api.playback.resolve(id, episode)
+        val http = DefaultHttpDataSource.Factory()
             .setUserAgent(Api.UA)
-            .setDefaultRequestProperties(mapOf("Referer" to Api.SITE + "/"))
+            .setDefaultRequestProperties(mapOf("Referer" to api.site.url + "/") + info.headers)
             .setAllowCrossProtocolRedirects(true)
-        ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-            .build()
-            .apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(C.USAGE_MEDIA)
-                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                        .build(),
-                    true
-                )
-                playWhenReady = true
-            }
+        val item = MediaItem.Builder().setMediaId(episode.toString()).setUri(info.url).build()
+        return DefaultMediaSourceFactory(http).createMediaSource(item)
     }
-    DisposableEffect(player) {
-        onDispose { player.release() }
+
+    fun usingPreload(episode: Int) = playing?.mediaId == episode.toString()
+
+    suspend fun select(episode: Int) {
+        val ready = pending?.takeIf { it.mediaId == episode.toString() }?.let { manager?.getMediaSource(it) }
+        if (ready == null) pending?.let { manager?.remove(it) }
+        pending = null
+        current = episode
+        manager?.setCurrentPlayingIndex(episode)
+        val media = ready ?: source(episode)
+        player.setMediaSource(media)
+        playing?.let { manager?.remove(it) }
+        playing = ready?.mediaItem
     }
-    return player
+
+    suspend fun preload(next: Int) {
+        val queue = manager ?: return
+        if (pending != null) return
+        // 等当前集起播后才为下一集请求地址和片头，不创建第二个解码器。
+        delay(1200)
+        if (!player.isPlaying) return
+        try {
+            val media = source(next)
+            queue.add(media, next)
+            pending = media.mediaItem
+            queue.invalidate()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // 预加载失败不打断本集，切集时正常解析。
+        }
+    }
+
+    fun release() {
+        player.release()
+        manager?.release()
+    }
 }
 
-@OptIn(UnstableApi::class)
-fun ExoPlayer.setStream(url: String, extraHeaders: Map<String, String> = emptyMap()) {
-    val headers = buildMap {
-        put("Referer", Api.SITE + "/")
-        putAll(extraHeaders)
-    }
-    val dataSourceFactory = DefaultHttpDataSource.Factory()
-        .setUserAgent(Api.UA)
-        .setDefaultRequestProperties(headers)
-        .setAllowCrossProtocolRedirects(true)
-    val mediaSource = DefaultMediaSourceFactory(dataSourceFactory)
-        .createMediaSource(MediaItem.fromUri(url))
-    setMediaSource(mediaSource)
+@Composable
+internal fun rememberEpisodePlayer(id: String): EpisodePlayer {
+    val context = LocalContext.current
+    val api = LocalApi.current
+    val session = remember(api, id) { EpisodePlayer(context, api, id) }
+    DisposableEffect(session) { onDispose { session.release() } }
+    return session
 }
 
 @OptIn(UnstableApi::class)
