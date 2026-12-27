@@ -16,44 +16,44 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import java.io.File
 
+internal enum class InstallRoute { VIEW, PACKAGE, SESSION, SETTINGS }
+
 internal data class InstallRequest(
     val code: Int,
-    val compatibility: Boolean = false,
-    val confirmation: Intent? = null
+    val route: InstallRoute = InstallRoute.VIEW,
+    val confirmation: Intent? = null,
+    val sessionId: Int? = null
 )
 
-// 只有前台 Activity 可以消费请求。授权页返回时只重试一次，拒绝后不再弹设置。
+// 有些电视即使报告没有安装权限，也能打开系统安装器并由系统引导授权。
+internal fun installRoute(
+    first: InstallRoute,
+    open: (InstallRoute) -> Boolean,
+    allowed: () -> Boolean
+): InstallRoute {
+    if (first == InstallRoute.SETTINGS) return first
+    if (first == InstallRoute.VIEW && open(InstallRoute.VIEW)) return InstallRoute.VIEW
+    if (first != InstallRoute.SESSION && open(InstallRoute.PACKAGE)) return InstallRoute.PACKAGE
+    return if (allowed()) InstallRoute.SESSION else InstallRoute.SETTINGS
+}
+
+// 后台下载完成时只保留最新的一次请求，直到有 Activity 可以显示系统界面。
 internal class InstallQueue {
     private val pending = MutableStateFlow<InstallRequest?>(null)
-    private var awaitingPermission: InstallRequest? = null
 
     fun submit(request: InstallRequest) {
         pending.value = request
     }
 
-    suspend fun foreground(
-        readyCode: () -> Int?,
-        allowed: () -> Boolean,
-        openSettings: () -> Boolean,
-        denied: () -> Unit,
-        launch: (InstallRequest) -> Unit
-    ) {
-        val returning = awaitingPermission
-        awaitingPermission = null
-        if (returning != null && returning.code == readyCode()) {
-            if (allowed()) launch(returning) else denied()
-        }
+    suspend fun foreground(readyCode: () -> Int?, launch: (InstallRequest) -> Unit) {
         pending.filterNotNull().collect { request ->
-            pending.value = null
-            if (request.code != readyCode()) return@collect
-            when {
-                allowed() -> launch(request)
-                openSettings() -> awaitingPermission = request
-                else -> denied()
-            }
+            if (pending.compareAndSet(request, null) && request.code == readyCode()) launch(request)
         }
     }
 }
+
+internal fun Activity.canInstallUpdates() = Build.VERSION.SDK_INT < 26 ||
+    runCatching { packageManager.canRequestPackageInstalls() }.getOrDefault(false)
 
 internal fun Activity.tryOpen(intent: Intent): Boolean = try {
     startActivity(intent)
@@ -64,21 +64,25 @@ internal fun Activity.tryOpen(intent: Intent): Boolean = try {
 }
 
 internal fun Activity.openInstallSettings(): Boolean {
-    if (Build.VERSION.SDK_INT < 26) return false
-    return tryOpen(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))) ||
-        tryOpen(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)) ||
-        tryOpen(Intent(Settings.ACTION_SECURITY_SETTINGS))
+    val app = Uri.parse("package:$packageName")
+    if (Build.VERSION.SDK_INT >= 26 && (
+        tryOpen(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, app)) ||
+            tryOpen(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)))) return true
+    return tryOpen(Intent(Settings.ACTION_SECURITY_SETTINGS)) ||
+        tryOpen(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app))
 }
 
+internal const val APK_MIME = "application/vnd.android.package-archive"
+
 @Suppress("DEPRECATION")
-internal fun Activity.openApk(file: File): Boolean {
+internal fun Activity.openApk(file: File, route: InstallRoute): Boolean {
     val uri = FileProvider.getUriForFile(this, "$packageName.updates", file)
-    fun intent(action: String) = Intent(action).apply {
-        setDataAndType(uri, "application/vnd.android.package-archive")
-        clipData = ClipData.newRawUri("APK", uri)
+    val action = if (route == InstallRoute.VIEW) Intent.ACTION_VIEW else Intent.ACTION_INSTALL_PACKAGE
+    return tryOpen(Intent(action).apply {
+        setDataAndType(uri, APK_MIME)
+        clipData = ClipData.newUri(contentResolver, "update", uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
-    return tryOpen(intent(Intent.ACTION_VIEW)) || tryOpen(intent(Intent.ACTION_INSTALL_PACKAGE))
+    })
 }
 
 // 直接写入系统安装会话，避免依赖电视的文件管理器能否解析 APK 的 content URI。
@@ -106,16 +110,20 @@ internal fun prepareUpdateSession(app: Context, file: File): Int {
     }
 }
 
-internal fun commitUpdateSession(app: Context, id: Int) {
+internal fun commitUpdateSession(app: Context, id: Int, code: Int) {
     // 系统需向回调填入安装状态和确认 Intent。显式指定应用内的非导出接收器。
     val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
-    val callback = PendingIntent.getBroadcast(app, id,
-        Intent(app, UpdateInstallReceiver::class.java), flags)
+    val result = Intent(app, UpdateInstallReceiver::class.java).apply {
+        action = "${app.packageName}.INSTALL_RESULT"
+        data = Uri.parse("hgtv-update://session/$id")
+        putExtra("targetCode", code)
+    }
+    val callback = PendingIntent.getBroadcast(app, id, result, flags or PendingIntent.FLAG_UPDATE_CURRENT)
     app.packageManager.packageInstaller.openSession(id).use { it.commit(callback.intentSender) }
 }
 
 class UpdateInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        Updates.installResult(intent)
+        if (intent.action == "${context.packageName}.INSTALL_RESULT") Updates.installResult(context, intent)
     }
 }

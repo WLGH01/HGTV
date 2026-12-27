@@ -7,6 +7,12 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -32,25 +38,62 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 private const val RELEASE = "https://github.com/WLGH01/HGTV/releases/download/latest/"
+internal val defaultInstallRoute = if (BuildConfig.FLAVOR == "tv") InstallRoute.VIEW else InstallRoute.SESSION
 private val apkName = "HGTV-${BuildConfig.FLAVOR}-release.apk"
 
 private data class Release(val code: Int, val name: String, val size: Long, val hash: String) {
     fun file(context: Context) = File(context.cacheDir, "updates/$code.apk")
 }
 
+private fun parseRelease(raw: String): Release {
+    val json = JSONObject(raw)
+    val asset = json.getJSONObject("assets").getJSONObject(apkName)
+    val result = Release(json.getInt("versionCode"), json.getString("versionName"),
+        asset.getLong("size"), asset.getString("sha256"))
+    require(result.code > 0 && result.name.length in 1..32 &&
+        result.size in 1L..268435456L && result.hash.matches(Regex("[a-f0-9]{64}"))) {
+        "更新信息有误，请稍后重试"
+    }
+    return result
+}
+
+internal fun checkVersion(current: Int, name: String, next: Int, nextName: String): Boolean {
+    check(next > current || next == current && name == nextName) { "更新信息与已安装版本不一致，请稍后再试" }
+    return next > current
+}
+
+@Suppress("DEPRECATION")
+private fun verify(app: Context, file: File, update: Release) {
+    check(file.isFile && file.length() == update.size) { "安装包不完整，请重新下载" }
+    check(copyAndHash(file) == update.hash) { "安装包完整性校验失败，请重新检查更新" }
+    val pm = app.packageManager
+    val apk = checkNotNull(pm.getPackageArchiveInfo(file.path, PackageManager.GET_SIGNATURES)) {
+        "系统无法解析此 APK，请重新检查更新"
+    }
+    val installed = pm.getPackageInfo(app.packageName, PackageManager.GET_SIGNATURES)
+    check(apk.packageName == installed.packageName) { "安装包与当前应用不匹配，请核对手机或 TV 版本" }
+    check(apk.versionCode == update.code && apk.versionName == update.name && apk.versionCode > installed.versionCode) {
+        "安装包版本已变化，请重新检查更新"
+    }
+    check(!apk.signatures.isNullOrEmpty() && apk.signatures?.toSet() == installed.signatures?.toSet()) {
+        "签名不一致，无法覆盖安装。请确认当前安装的是项目正式签名版"
+    }
+}
+
 internal object Updates {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val client by lazy {
-        OkHttpClient.Builder().followSslRedirects(false)
-            .callTimeout(5, TimeUnit.MINUTES).build()
+        OkHttpClient.Builder().followSslRedirects(false).callTimeout(5, TimeUnit.MINUTES).build()
     }
-    private var release by mutableStateOf<Release?>(null)
     private val installs = InstallQueue()
+    private var release by mutableStateOf<Release?>(null)
+    private var initialized = false
     private var sessionId: Int? = null
+    private var manualPrompt = false
+    private var dialog by mutableStateOf(false)
     var busy by mutableStateOf(false)
         private set
     var downloadProgress by mutableStateOf<Float?>(null)
@@ -60,25 +103,27 @@ internal object Updates {
     var status by mutableStateOf("启动时自动检查，每天一次")
         private set
     val available get() = release != null
+    val version get() = release?.name.orEmpty()
+    val showDialog get() = dialog && available && (manualPrompt || !playing)
+    var playing by mutableStateOf(false)
+    private var lastRoute by mutableStateOf(InstallRoute.VIEW)
+    val alternate get() = if (lastRoute == InstallRoute.VIEW) InstallRoute.PACKAGE else InstallRoute.VIEW
+
+    private fun prefs(context: Context) = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
 
     private fun request(file: String) = client.newCall(
-        Request.Builder().url(RELEASE + file).header("Cache-Control", "no-cache").build()
+        Request.Builder().url(RELEASE + file)
+            .header("Cache-Control", "no-cache")
+            .header("Accept-Encoding", "identity")
+            .header("User-Agent", "HGTV/${BuildConfig.VERSION_NAME}").build()
     )
 
-    private fun readRelease(): Release {
-        val call = request("updates.json")
+    private fun readRelease(): String {
+        val call = request("updates.json?check=${System.currentTimeMillis()}")
         call.timeout().timeout(20, TimeUnit.SECONDS)
         return call.execute().use { response ->
             check(response.isSuccessful) { "检查失败（HTTP ${response.code}），请稍后重试" }
-            val json = JSONObject(response.peekBody(16384L).string())
-            val asset = json.getJSONObject("assets").getJSONObject(apkName)
-            val result = Release(json.getInt("versionCode"), json.getString("versionName"),
-                asset.getLong("size"), asset.getString("sha256"))
-            require(result.code > 0 && result.name.length in 1..32 &&
-                result.size in 1L..268435456L && result.hash.matches(Regex("[a-f0-9]{64}"))) {
-                "更新信息有误，请稍后重试"
-            }
-            result
+            response.peekBody(16384L).string()
         }
     }
 
@@ -90,72 +135,69 @@ internal object Updates {
             try {
                 block()
             } catch (e: Exception) {
+                Log.w("HGTVUpdate", message, e)
                 status = when (e) {
                     is IllegalStateException, is IllegalArgumentException -> e.message ?: "操作失败"
-                    else -> "操作失败，请检查网络和剩余空间后重试"
+                    is org.json.JSONException -> "更新清单解析失败，请稍后再试"
+                    else -> "${message.trimEnd('…')}失败，请检查网络和剩余空间后重试"
                 }
                 return@launch
             } finally {
                 downloadProgress = null
                 busy = false
             }
-            // 前台可能立即消费安装请求，先结束下载任务再交给安装器。
             onSuccess()
         }
     }
 
-    fun check(context: Context, automatic: Boolean = false) {
-        if (automatic && ready) return
-        val app = context.applicationContext
-        val prefs = app.getSharedPreferences("updates", Context.MODE_PRIVATE)
-        val elapsed = System.currentTimeMillis() - prefs.getLong("checked", 0L)
-        if (automatic && elapsed in 0L until TimeUnit.DAYS.toMillis(1) &&
-            prefs.getInt("latest", 0) == BuildConfig.VERSION_CODE) return
-        runTask("正在检查更新…") {
-            val latest = withContext(Dispatchers.IO) { readRelease() }
-            val next = latest.takeIf { it.code > BuildConfig.VERSION_CODE }
-            val cached = withContext(Dispatchers.IO) {
-                val dir = File(app.cacheDir, "updates")
-                dir.listFiles()?.filter { it != next?.file(app) }?.forEach { it.delete() }
-                next != null && next.file(app).isFile && valid(app, next.file(app), next)
-            }
-            prefs.edit().putLong("checked", System.currentTimeMillis())
-                .putInt("latest", latest.code).apply()
-            if (next != release || !cached) abandonSession(app)
-            release = next
-            ready = cached
-            status = when {
-                next == null -> "已是最新版本"
-                cached -> "新版本 ${next.name} 已下载"
-                else -> "发现 ${next.name} (#${next.code}) · %.1f MB".format(next.size / 1048576.0)
-            }
-        }
+    private fun prompt(manual: Boolean) {
+        manualPrompt = manual
+        dialog = true
     }
 
-    @Suppress("DEPRECATION")
-    private fun valid(app: Context, file: File, update: Release): Boolean {
-        if (file.length() != update.size) return false
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(65536)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                digest.update(buffer, 0, count)
-            }
+    fun dismiss(context: Context) {
+        if (!ready) release?.let { prefs(context).edit().putInt("later", it.code).apply() }
+        dialog = false
+    }
+
+    private fun describe(target: Release) = if (ready) "新版本 ${target.name} 已下载，可以继续安装"
+        else "发现 ${target.name} (#${target.code}) · %.1f MB".format(target.size / 1048576.0)
+
+    private fun cached(app: Context, target: Release?): Boolean {
+        val file = target?.file(app)
+        File(app.cacheDir, "updates").listFiles()?.filter { it != file }?.forEach { it.delete() }
+        if (target == null || file == null || !file.isFile) return false
+        return runCatching { verify(app, file, target) }.onFailure { file.delete() }.isSuccess
+    }
+
+    fun check(context: Context, automatic: Boolean = false) {
+        val app = context.applicationContext
+        val pref = prefs(app)
+        if (automatic) {
+            val elapsed = System.currentTimeMillis() - pref.getLong("checked", 0L)
+            if (elapsed in 0L until TimeUnit.DAYS.toMillis(1) && pref.contains("manifest")) return
         }
-        if (digest.digest().joinToString("") { "%02x".format(it) } != update.hash) return false
-        val pm = app.packageManager
-        val apk = pm.getPackageArchiveInfo(file.path, PackageManager.GET_SIGNATURES) ?: return false
-        val installed = pm.getPackageInfo(app.packageName, PackageManager.GET_SIGNATURES)
-        return apk.packageName == app.packageName && apk.versionCode == update.code &&
-            !apk.signatures.isNullOrEmpty() && apk.signatures.contentEquals(installed.signatures)
+        runTask("正在检查更新…") {
+            val raw = withContext(Dispatchers.IO) { readRelease() }
+            val latest = parseRelease(raw)
+            val next = latest.takeIf {
+                checkVersion(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME, it.code, it.name)
+            }
+            val found = withContext(Dispatchers.IO) { cached(app, next) }
+            if (next != release || !found) abandonSession(app)
+            pref.edit().putLong("checked", System.currentTimeMillis()).putString("manifest", raw).apply()
+            release = next
+            ready = found
+            status = next?.let(::describe) ?: "已是最新版本"
+            if (BuildConfig.FLAVOR == "tv" && next != null && (!automatic || next.code != pref.getInt("later", 0))) prompt(!automatic)
+        }
     }
 
     fun download(context: Context) {
         val update = release ?: return
         val app = context.applicationContext
-        runTask("正在下载…", onSuccess = { installs.submit(InstallRequest(update.code)) }) {
+        dialog = false
+        runTask("正在下载…", onSuccess = { install() }) {
             withContext(Dispatchers.IO) {
                 val target = update.file(app)
                 val dir = requireNotNull(target.parentFile)
@@ -186,7 +228,7 @@ internal object Updates {
                             }
                         }
                     }
-                    check(valid(app, temp, update)) { "安装包校验失败，请检查版本和签名" }
+                    verify(app, temp, update)
                     check(temp.renameTo(target)) { "保存失败，请检查存储空间" }
                 } finally {
                     temp.delete()
@@ -197,34 +239,119 @@ internal object Updates {
         }
     }
 
-    fun install(compatibility: Boolean = false) {
+    fun install(route: InstallRoute = defaultInstallRoute) {
         val update = release ?: return
-        if (ready && !busy) installs.submit(InstallRequest(update.code, compatibility))
+        if (ready && !busy) {
+            dialog = false
+            installs.submit(InstallRequest(update.code, route))
+        }
+    }
+
+    fun options() {
+        if (ready && !busy) prompt(true)
+    }
+
+    fun saveDenied() {
+        status = "没有下载目录写入权限，安装包仍可直接安装"
+    }
+
+    fun save(context: Context) {
+        val update = release ?: return
+        if (!ready || busy) return
+        val app = context.applicationContext
+        dialog = false
+        runTask("正在保存安装包…") {
+            val path = withContext(Dispatchers.IO) {
+                val file = update.file(app)
+                verify(app, file, update)
+                exportApk(app, file, update.code, update.hash)
+            }
+            status = "已保存到 $path，请在文件管理器中打开安装"
+            android.widget.Toast.makeText(app, status, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun recovery(reason: String) {
+        status = reason
+        prompt(true)
+    }
+
+    // 即使从授权页返回时系统重新创建了进程，也只恢复经过完整校验的包。
+    private val restored = CompletableDeferred<Unit>()
+    private fun restore(app: Context) {
+        val pref = prefs(app)
+        val saved = runCatching { parseRelease(pref.getString("manifest", null) ?: "") }.getOrNull()
+        val target = saved?.takeIf { it.code > BuildConfig.VERSION_CODE }
+        val installed = pref.getInt("installCode", 0)
+        scope.launch {
+            busy = true
+            try {
+                ready = withContext(Dispatchers.IO) { cached(app, target) }
+                release = target
+                if (ready && target?.code == installed) {
+                    sessionId = pref.getInt("session", -1).takeIf { it >= 0 }
+                    lastRoute = InstallRoute.entries.firstOrNull { it.name == pref.getString("route", "") }
+                        ?: InstallRoute.VIEW
+                } else {
+                    pref.edit().remove("handoff").remove("installCode").remove("session").apply()
+                }
+                status = when {
+                    installed > 0 && installed <= BuildConfig.VERSION_CODE -> "更新已安装"
+                    target != null -> describe(target)
+                    saved?.code == BuildConfig.VERSION_CODE -> "已是最新版本"
+                    else -> "启动时自动检查，每天一次"
+                }
+            } finally {
+                busy = false
+                restored.complete(Unit)
+            }
+            val failure = pref.getString("installFailure", null)
+            pref.edit().remove("installFailure").apply()
+            if (ready && failure != null && target?.code == installed) recovery(failure)
+            if (!ready || installed == 0) check(app, automatic = true)
+        }
     }
 
     fun observeInstallation(activity: ComponentActivity) {
+        if (!initialized) {
+            initialized = true
+            restore(activity.applicationContext)
+        }
         activity.lifecycleScope.launch {
             activity.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                restored.await()
+                resumeHandoff(activity)
                 installs.foreground(
                     readyCode = { release?.code?.takeIf { ready } },
-                    allowed = {
-                        Build.VERSION.SDK_INT < 26 ||
-                            runCatching { activity.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
-                    },
-                    openSettings = {
-                        status = "请允许本应用安装未知来源应用，返回后将继续安装"
-                        activity.openInstallSettings()
-                    },
-                    denied = { status = "未获得安装权限。请在系统安全设置中允许本应用安装未知应用，再点安装更新" },
                     launch = { launchInstaller(activity, it) }
                 )
             }
         }
     }
 
+    private fun rememberHandoff(app: Context, code: Int, route: InstallRoute) {
+        lastRoute = route
+        prefs(app).edit().putInt("installCode", code).putString("route", route.name)
+            .putBoolean("handoff", true).apply()
+    }
+
+    private fun resumeHandoff(activity: ComponentActivity) {
+        val pref = prefs(activity)
+        if (!pref.getBoolean("handoff", false)) return
+        pref.edit().remove("handoff").apply()
+        val update = release ?: return
+        if (!ready || pref.getInt("installCode", 0) != update.code) return
+        when {
+            lastRoute == InstallRoute.SETTINGS && activity.canInstallUpdates() -> install()
+            !activity.canInstallUpdates() -> recovery("请允许本应用安装未知应用。安装包已保留，可授权后重试或保存安装包。")
+            else -> recovery("系统安装尚未完成。安装包已保留，可尝试其他安装方式。")
+        }
+    }
+
     private fun abandonSession(app: Context) {
         val id = sessionId ?: return
         sessionId = null
+        prefs(app).edit().remove("session").apply()
         runCatching { app.packageManager.packageInstaller.abandonSession(id) }
     }
 
@@ -232,60 +359,161 @@ internal object Updates {
         val app = activity.applicationContext
         val update = release ?: return
         val file = update.file(app)
-        if (request.confirmation != null) {
-            if (activity.tryOpen(request.confirmation)) {
-                status = "请在系统安装程序中确认安装"
-                return
-            }
-            // 电视系统没有可用的会话确认界面，改用兼容方式。
-        }
-        abandonSession(app)
-        if (!file.isFile) {
+        if (!file.isFile || file.length() != update.size) {
             ready = false
             status = "安装包已清理，请重新下载"
             return
         }
-        if (request.compatibility || request.confirmation != null) {
-            status = if (runCatching { activity.openApk(file) }.getOrDefault(false))
-                "已请求兼容安装，请在系统中确认"
-            else "系统未能打开 APK。请检查系统安装器是否启用，或用文件管理器安装正式包"
+        if (request.confirmation != null) {
+            if (request.sessionId != sessionId) return
+            if (activity.tryOpen(request.confirmation)) {
+                rememberHandoff(app, update.code, InstallRoute.SESSION)
+                status = "请在系统安装程序中确认安装"
+            } else {
+                abandonSession(app)
+                recovery("系统无法打开安装确认界面，请改用普通安装或保存安装包")
+            }
             return
         }
-        runTask("正在准备系统安装程序…") {
-            try {
-                val id = withContext(Dispatchers.IO) { prepareUpdateSession(app, file) }
-                sessionId = id
-                commitUpdateSession(app, id)
-                status = "正在等待系统确认。如果没有弹窗，请选择兼容安装"
-            } catch (e: Exception) {
-                abandonSession(app)
-                Log.w("HGTVUpdate", "Cannot start install session", e)
-                status = "系统安装会话不可用，正在尝试兼容安装"
-                installs.submit(request.copy(compatibility = true))
+        abandonSession(app)
+        val route = installRoute(request.route, { mode ->
+            runCatching { activity.openApk(file, mode) }
+                .onFailure { Log.w("HGTVUpdate", "Cannot open APK", it) }.getOrDefault(false)
+        }, activity::canInstallUpdates)
+        when (route) {
+            InstallRoute.VIEW, InstallRoute.PACKAGE -> {
+                rememberHandoff(app, update.code, route)
+                status = "请在系统安装程序中确认。没有弹窗时可尝试其他安装方式"
+                // 部分电视吞掉 Intent 且不报错。若仍在前台，明确给出另一个入口。
+                if (BuildConfig.FLAVOR == "tv") activity.lifecycleScope.launch {
+                    delay(2500)
+                    if (activity.lifecycle.currentState == Lifecycle.State.RESUMED && release == update &&
+                        prefs(app).getBoolean("handoff", false) && lastRoute == route) {
+                        resumeHandoff(activity)
+                    }
+                }
+            }
+            InstallRoute.SETTINGS -> {
+                if (request.route != InstallRoute.SETTINGS && BuildConfig.FLAVOR == "tv") {
+                    recovery("系统安装器无法启动，请先允许本应用安装未知应用，或保存安装包")
+                } else if (activity.openInstallSettings()) {
+                    rememberHandoff(app, update.code, route)
+                    status = "请允许本应用安装未知应用，返回后继续安装"
+                } else recovery("无法打开授权页，请在系统安全设置中允许本应用安装未知应用")
+            }
+            InstallRoute.SESSION -> runTask("正在准备系统安装…") {
+                try {
+                    val id = withContext(Dispatchers.IO) { prepareUpdateSession(app, file) }
+                    sessionId = id
+                    lastRoute = InstallRoute.SESSION
+                    prefs(app).edit().putInt("session", id).putInt("installCode", update.code)
+                        .putString("route", lastRoute.name).apply()
+                    commitUpdateSession(app, id, update.code)
+                    status = "正在等待系统确认。没有弹窗时可保存安装包"
+                } catch (e: Exception) {
+                    abandonSession(app)
+                    Log.w("HGTVUpdate", "Cannot start install session", e)
+                    if (BuildConfig.FLAVOR == "phone" && request.route == InstallRoute.SESSION) installs.submit(InstallRequest(update.code, InstallRoute.VIEW))
+                    else recovery("系统安装会话不可用，可保存安装包后用文件管理器打开")
+                }
             }
         }
     }
 
     @Suppress("DEPRECATION")
-    fun installResult(intent: Intent) {
-        if (intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1) != sessionId) return
+    fun installResult(context: Context, intent: Intent) {
+        val app = context.applicationContext
+        val pref = prefs(app)
+        val code = intent.getIntExtra("targetCode", 0)
+        val id = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+        if (id < 0 || id != pref.getInt("session", -1) || code != pref.getInt("installCode", 0)) return
         val result = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         if (result == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            val confirmation = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
-            val code = release?.code ?: return
-            installs.submit(InstallRequest(code, compatibility = confirmation == null, confirmation = confirmation))
-            return
+            val confirmation = runCatching {
+                if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                else intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+            }.getOrNull()
+            if (confirmation != null) {
+                installs.submit(InstallRequest(code, InstallRoute.SESSION, confirmation, id))
+                return
+            }
+            runCatching { app.packageManager.packageInstaller.abandonSession(id) }
         }
         sessionId = null
-        status = when (result) {
-            PackageInstaller.STATUS_SUCCESS -> "安装成功"
-            PackageInstaller.STATUS_FAILURE_ABORTED -> "安装已取消，可重新安装"
-            PackageInstaller.STATUS_FAILURE_BLOCKED -> "系统限制安装，请检查安装权限和设备安全策略"
-            PackageInstaller.STATUS_FAILURE_STORAGE -> "存储空间不足，请清理后重试"
-            PackageInstaller.STATUS_FAILURE_CONFLICT -> "安装包与已安装版本冲突，请核对版本和签名"
-            PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "此系统不兼容该安装包"
-            else -> "系统安装失败（$result），请尝试兼容安装"
+        pref.edit().remove("session").remove("handoff").apply()
+        if (result == PackageInstaller.STATUS_SUCCESS) {
+            status = "安装成功"
+            dialog = false
+            return
         }
+        val detail = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty().take(180)
+        val reason = when {
+            "INSTALL_FAILED_USER_RESTRICTED" in detail || result == PackageInstaller.STATUS_FAILURE_BLOCKED ->
+                "系统限制安装，请检查安装权限和设备安全策略"
+            result == PackageInstaller.STATUS_FAILURE_ABORTED -> "安装已取消，可重新安装"
+            result == PackageInstaller.STATUS_FAILURE_STORAGE -> "存储空间不足，请清理后重试"
+            result == PackageInstaller.STATUS_FAILURE_CONFLICT -> "安装包与已安装版本冲突，请核对版本和签名"
+            result == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "此系统不兼容该安装包"
+            else -> "系统安装失败（$result），可尝试普通安装或保存安装包"
+        }
+        val message = if (detail.isBlank()) reason else "$reason\n$detail"
+        if (release?.code == code) recovery(message)
+        else pref.edit().putString("installFailure", message).apply()
+    }
+}
+
+@Composable
+private fun UpdateAction(label: String, modifier: Modifier = Modifier, action: () -> Unit) {
+    var focus by remember { mutableStateOf(false) }
+    OutlinedButton(
+        onClick = action,
+        modifier = modifier.onFocusChanged { focus = it.isFocused },
+        border = if (focus) BorderStroke(3.dp, Amber) else BorderStroke(1.dp, BorderSubtle),
+        shape = RoundedCornerShape(10.dp)
+    ) { Text(label, color = if (focus) Amber else TextPrimary) }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun UpdateDialog(activity: ComponentActivity) {
+    val permission = android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+    val savePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (it) Updates.save(activity) else Updates.saveDenied()
+    }
+    if (!Updates.showDialog || Updates.busy) return
+    val focus = remember { FocusRequester() }
+    val dismiss = { Updates.dismiss(activity) }
+    androidx.compose.ui.window.Dialog(onDismissRequest = dismiss) {
+        Surface(shape = RoundedCornerShape(16.dp), color = Panel) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text((if (Updates.ready) "继续安装 " else "发现新版本 ") + Updates.version,
+                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(Updates.status, color = TextPrimary)
+                if (Updates.ready) Text("未弹出安装界面时，也可以保存到下载目录，用文件管理器打开 APK。", color = Muted)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!Updates.ready) {
+                        UpdateAction("下载更新", Modifier.focusRequester(focus)) { Updates.download(activity) }
+                    } else {
+                        val route = Updates.alternate
+                        UpdateAction(if (route == InstallRoute.PACKAGE) "尝试备用安装器" else "普通安装",
+                            Modifier.focusRequester(focus)) { Updates.install(route) }
+                        UpdateAction("安装权限设置") { Updates.install(InstallRoute.SETTINGS) }
+                        if (activity.canInstallUpdates()) {
+                            UpdateAction("系统安装会话") { Updates.install(InstallRoute.SESSION) }
+                        }
+                        UpdateAction("保存安装包") {
+                            if (Build.VERSION.SDK_INT in 23..28 &&
+                                activity.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+                                savePermission.launch(permission)
+                            } else Updates.save(activity)
+                        }
+                    }
+                    UpdateAction("稍后", action = dismiss)
+                }
+            }
+        }
+        LaunchedEffect(Unit) { focus.requestFocus() }
     }
 }
 
@@ -341,8 +569,11 @@ internal fun UpdatePanel() {
                             shape = shape,
                             border = if (compatibilityFocused) BorderStroke(2.dp, Amber) else BorderStroke(1.dp, BorderSubtle),
                             enabled = !Updates.busy,
-                            onClick = { Updates.install(compatibility = true) }
-                        ) { Text("兼容安装") }
+                            onClick = {
+                                if (BuildConfig.FLAVOR == "tv") Updates.options()
+                                else Updates.install(InstallRoute.VIEW)
+                            }
+                        ) { Text(if (BuildConfig.FLAVOR == "tv") "其他安装方式" else "兼容安装") }
                     }
                 }
             }

@@ -39,7 +39,6 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         CoverLoader.init(applicationContext)
         Updates.observeInstallation(this)
-        Updates.check(applicationContext, automatic = true)
         setContent {
             var selected by remember { mutableStateOf(Store.site(applicationContext)) }
             // 每个站点有独立的导航、缓存和协程生命周期，切换后从新首页开始。
@@ -49,7 +48,10 @@ class MainActivity : ComponentActivity() {
                     Store.setSite(applicationContext, site)
                     selected = site
                 }) {
-                    HgTheme { AppRoot() }
+                    HgTheme {
+                        AppRoot()
+                        UpdateDialog(this@MainActivity)
+                    }
                 }
             }
         }

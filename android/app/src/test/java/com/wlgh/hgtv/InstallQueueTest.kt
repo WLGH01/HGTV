@@ -1,23 +1,20 @@
 package com.wlgh.hgtv
 
+import com.wlgh.hgtv.InstallRoute.*
 import kotlinx.coroutines.*
-import org.junit.Assert.assertEquals
+import org.junit.Assert.*
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.File
 
 class InstallQueueTest {
     private val queue = InstallQueue()
-    private val request = InstallRequest(1035)
+    private val request = InstallRequest(1039)
     private var ready: Int? = request.code
-    private var allowed = true
-    private var hasSettings = true
-    private var settings = 0
-    private var denied = 0
     private val launches = mutableListOf<InstallRequest>()
 
     private fun CoroutineScope.resume() = launch(start = CoroutineStart.UNDISPATCHED) {
-        queue.foreground({ ready }, { allowed }, { settings++; hasSettings }, { denied++ }) {
-            launches.add(it)
-        }
+        queue.foreground({ ready }) { launches.add(it) }
     }
 
     @Test fun downloadInBackgroundWaitsForForegroundAndOnlyLaunchesOnce() = runBlocking {
@@ -25,41 +22,6 @@ class InstallQueueTest {
         assertEquals(0, launches.size)
         resume().cancelAndJoin()
         resume().cancelAndJoin()
-        assertEquals(listOf(request), launches)
-    }
-
-    @Test fun permissionGrantContinuesTheRequestedInstallMode() = runBlocking {
-        allowed = false
-        val retry = request.copy(compatibility = true)
-        queue.submit(retry)
-        resume().cancelAndJoin()
-        assertEquals(1, settings)
-        assertEquals(0, launches.size)
-        allowed = true
-        resume().cancelAndJoin()
-        assertEquals(listOf(retry), launches)
-    }
-
-    @Test fun decliningPermissionDoesNotReopenSettingsOrLaunch() = runBlocking {
-        allowed = false
-        queue.submit(request)
-        repeat(3) { resume().cancelAndJoin() }
-        assertEquals(1, settings)
-        assertEquals(1, denied)
-        assertEquals(0, launches.size)
-    }
-
-    @Test fun missingSettingsAllowsManualRetryWithoutRedownload() = runBlocking {
-        allowed = false
-        hasSettings = false
-        val activity = resume()
-        queue.submit(request)
-        yield()
-        assertEquals(1, denied)
-        allowed = true
-        queue.submit(request)
-        yield()
-        activity.cancelAndJoin()
         assertEquals(listOf(request), launches)
     }
 
@@ -83,13 +45,43 @@ class InstallQueueTest {
         assertEquals(listOf(request, request), launches)
     }
 
-    @Test fun newerVersionWhileInSettingsInvalidatesOldRequest() = runBlocking {
-        allowed = false
-        queue.submit(request)
-        resume().cancelAndJoin()
-        allowed = true
-        ready = request.code + 1
-        resume().cancelAndJoin()
-        assertEquals(0, launches.size)
+    @Test fun tvOpensViewBeforeConsultingUnreliablePermissionReport() {
+        val route = installRoute(VIEW, { it == VIEW }, { error("premature permission check") })
+        assertEquals(VIEW, route)
+    }
+
+    @Test fun secondIntentAlsoGetsAChanceWithoutPermission() {
+        val tries = mutableListOf<InstallRoute>()
+        assertEquals(PACKAGE, installRoute(VIEW, { tries += it; it == PACKAGE }, { false }))
+        assertEquals(listOf(VIEW, PACKAGE), tries)
+    }
+
+    @Test fun ifBothFailSessionRequiresPermission() {
+        assertEquals(SESSION, installRoute(VIEW, { false }, { true }))
+        assertEquals(SETTINGS, installRoute(VIEW, { false }, { false }))
+    }
+
+    @Test fun explicitRetrySkipsFailedView() {
+        assertEquals(PACKAGE, installRoute(PACKAGE, { assertEquals(PACKAGE, it); true }, { true }))
+        assertEquals(SESSION, installRoute(SESSION, { error("unexpected intent") }, { true }))
+        assertEquals(SETTINGS, installRoute(SESSION, { error("unexpected intent") }, { false }))
+        assertEquals(SETTINGS, installRoute(SETTINGS, { error("unexpected intent") }, { true }))
+    }
+
+    @Test fun inconsistentOrStaleManifestIsNotCurrent() {
+        assertFalse(checkVersion(10, "1.0", 10, "1.0"))
+        assertTrue(checkVersion(10, "1.0", 11, "1.1"))
+        assertThrows(IllegalStateException::class.java) { checkVersion(10, "1.0", 9, "0.9") }
+        assertThrows(IllegalStateException::class.java) { checkVersion(10, "1.0", 10, "1.1") }
+    }
+
+    @Test fun exportUsesSameDigestAsPrivateCache() {
+        val apk = File.createTempFile("test", ".apk")
+        try {
+            apk.writeBytes(ByteArray(131073) { it.toByte() })
+            val copy = ByteArrayOutputStream()
+            assertEquals(copyAndHash(apk), copyAndHash(apk, copy))
+            assertArrayEquals(apk.readBytes(), copy.toByteArray())
+        } finally { apk.delete() }
     }
 }

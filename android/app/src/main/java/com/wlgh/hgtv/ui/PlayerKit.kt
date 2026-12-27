@@ -129,7 +129,13 @@ internal fun rememberEpisodePlayer(id: String): EpisodePlayer {
     val context = LocalContext.current
     val api = LocalApi.current
     val session = remember(api, id) { EpisodePlayer(context, api, id) }
-    DisposableEffect(session) { onDispose { session.release() } }
+    DisposableEffect(session) {
+        com.wlgh.hgtv.Updates.playing = true
+        onDispose {
+            com.wlgh.hgtv.Updates.playing = false
+            session.release()
+        }
+    }
     return session
 }
 

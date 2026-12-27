@@ -62,6 +62,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -115,6 +117,8 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
     val configuration = LocalConfiguration.current
     val session = rememberEpisodePlayer(video.id)
     val player = session.player
+    val slideScope = rememberCoroutineScope()
+    val slide = remember { EpisodeSlide(slideScope) }
     val activity = remember(context) { context.findActivity() }
 
     val episodes = remember(video.episodes, video.episodeCount) {
@@ -204,9 +208,14 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         }
     }
 
+    DisposableEffect(landscape, locked, sheet) {
+        onDispose { slide.reset() }
+    }
+
     fun switchEpisode(targetEp: Int) {
         val clamped = episodes.firstOrNull { it.num == targetEp }?.num ?: return
         if (clamped == ep) return
+        if (slide.waitingFor != clamped) slide.reset()
         persistProgress()
         autoNextCountdown = null
         sheet = PlayerSheet.NONE
@@ -283,6 +292,10 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
     val latestMaxEp by rememberUpdatedState(maxEp)
     DisposableEffect(player) {
         val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                slide.firstFrame(player.currentMediaItem?.mediaId)
+            }
+
             override fun onPlayerError(failure: androidx.media3.common.PlaybackException) {
                 if (player.currentMediaItem?.mediaId != latestEp.toString()) return
                 // 预取地址过期时仅回退一次，重新从当前站点请求本集。
@@ -444,12 +457,15 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                 }
                 .pointerInput(locked, sheet, ep, landscape) {
                     if (locked || sheet != PlayerSheet.NONE) return@pointerInput
-                    val threshold = 48.dp.toPx()
+                    val threshold = minOf(size.height * 0.18f, 88.dp.toPx())
+                    val fling = 660.dp.toPx()
+                    val velocity = VelocityTracker()
                     var vertical: Boolean? = null
                     var distance = 0f
                     detectDragGestures(
                         onDragStart = {
                             vertical = null
+                            velocity.resetTracking()
                             distance = 0f
                             pressed = false
                             tempSpeed = null
@@ -467,6 +483,8 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                             change.consume()
                             if (vertical == true) {
                                 distance += amount.y
+                                velocity.addPosition(change.uptimeMillis, change.position)
+                                slide.drag(distance, size.height, episodes.adjacent(ep, distance < 0))
                             } else {
                                 val dur = player.duration.coerceAtLeast(0L)
                                 val span = dur.coerceIn(30_000L, 180_000L)
@@ -480,17 +498,21 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                                 position = dragCurrent
                                 dragging = false
                                 interaction += 1
-                            } else if (abs(distance) >= threshold) {
-                                val target = episodes.adjacent(ep, forward = distance < 0)
-                                if (target != null) {
-                                    switchEpisode(target)
-                                    showToast("第 " + target + " 集")
-                                } else {
+                            } else if (vertical == true) {
+                                val speedY = velocity.calculateVelocity().y
+                                val flick = abs(distance) >= 24.dp.toPx() && abs(speedY) > fling && speedY * distance > 0f
+                                val commit = abs(distance) >= threshold || flick
+                                if (commit && slide.incoming == null) {
                                     showToast(if (distance < 0) "已是最后一集" else "已是第一集")
                                 }
+                                if (commit && slide.incoming != null) autoNextCountdown = null
+                                slide.settle(size.height, commit, ::switchEpisode)
                             }
                         },
-                        onDragCancel = { dragging = false }
+                        onDragCancel = {
+                            dragging = false
+                            if (vertical == true) slide.settle(size.height, false, ::switchEpisode)
+                        }
                     )
                 }
         )
@@ -556,18 +578,15 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                         .fillMaxWidth()
                         .background(Color.Black)
                 ) {
-                    VideoSurface(
-                        exoPlayer = player,
-                        showController = false,
-                        resizeMode = resizeMode,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    SlidingVideo(slide, video, ep) {
+                        VideoSurface(player, showController = false, resizeMode, Modifier.fillMaxSize())
+                    }
 
                     gestureOverlay(Modifier.fillMaxSize())
 
                     // 仅在点击画面或暂停时于中心浮现轻量化播放键
                     CenterPlayButton(
-                        visible = (controlsVisible || !isPlaying) && !loading && !isBuffering && error == null && !dragging && sheet == PlayerSheet.NONE,
+                        visible = slide.incoming == null && slide.waitingFor == null && (controlsVisible || !isPlaying) && !loading && !isBuffering && error == null && !dragging && sheet == PlayerSheet.NONE,
                         isPlaying = isPlaying,
                         onClick = {
                             if (isPlaying) player.pause() else player.play()
@@ -785,16 +804,13 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         // ============================================================
         val safeInsets = WindowInsets.displayCutout.union(WindowInsets.navigationBars)
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            VideoSurface(
-                exoPlayer = player,
-                showController = false,
-                resizeMode = resizeMode,
-                modifier = Modifier.fillMaxSize()
-            )
+            SlidingVideo(slide, video, ep) {
+                VideoSurface(player, showController = false, resizeMode, Modifier.fillMaxSize())
+            }
 
             gestureOverlay(Modifier.fillMaxSize())
 
-            val showOverlay = controlsVisible && !locked && sheet == PlayerSheet.NONE
+            val showOverlay = controlsVisible && !locked && sheet == PlayerSheet.NONE && slide.incoming == null && slide.waitingFor == null
 
             // 横屏顶部贴边栏
             AnimatedVisibility(
