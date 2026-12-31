@@ -88,6 +88,8 @@ class Playback(private val site: Site) {
         try {
             val fallback = resolveViaLegacyApi(id, ep)
             if (fallback != null && fallback.url.isNotBlank()) return@withContext fallback
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             if (lastError == null) lastError = e
         }
@@ -168,7 +170,7 @@ class Playback(private val site: Site) {
         )
     }
 
-    private fun openDxSession(): DxSession {
+    private suspend fun openDxSession(): DxSession {
         val kpg = KeyPairGenerator.getInstance("EC")
         kpg.initialize(ECGenParameterSpec("secp256r1"))
         val pair = kpg.generateKeyPair()
@@ -217,28 +219,25 @@ class Playback(private val site: Site) {
         )
     }
 
-    private fun resolveViaLegacyApi(id: String, ep: Int): PlayInfo? {
+    private suspend fun resolveViaLegacyApi(id: String, ep: Int): PlayInfo? {
         val request = Request.Builder()
             .url("${site.url}/api/videos/$id/play?ep=$ep")
             .header("User-Agent", Api.UA)
             .header("Accept", "application/json, text/plain, */*")
             .header("Referer", "${site.url}/video/$id/")
             .build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("播放接口 HTTP ${response.code}")
-            val data = JSONObject(response.body?.string().orEmpty()).optJSONObject("data")
-                ?: return null
-            val url = cleanStreamUrl(data.optString("video_url"))
-            if (url.isBlank()) return null
-            return PlayInfo(
-                url = url,
-                source = "api-direct",
-                declaredDuration = data.optInt("duration", 0)
-            )
-        }
+        val data = JSONObject(client.newCall(request).awaitText("播放接口 ")).optJSONObject("data")
+            ?: return null
+        val url = cleanStreamUrl(data.optString("video_url"))
+        if (url.isBlank()) return null
+        return PlayInfo(
+            url = url,
+            source = "api-direct",
+            declaredDuration = data.optInt("duration", 0)
+        )
     }
 
-    private fun postJson(url: String, body: String): JSONObject {
+    private suspend fun postJson(url: String, body: String): JSONObject {
         val request = Request.Builder()
             .url(url)
             .post(body.toRequestBody(JSON_MEDIA))
@@ -247,10 +246,7 @@ class Playback(private val site: Site) {
             .header("Origin", site.url)
             .header("Referer", "${site.url}/")
             .build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("播放接口 HTTP ${response.code}")
-            return JSONObject(response.body?.string().orEmpty())
-        }
+        return JSONObject(client.newCall(request).awaitText("播放接口 "))
     }
 
     private fun encodeUncompressedPoint(pub: ECPublicKey): ByteArray {

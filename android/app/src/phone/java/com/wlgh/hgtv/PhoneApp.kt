@@ -108,15 +108,30 @@ import com.wlgh.hgtv.ui.TextPrimary
 import com.wlgh.hgtv.ui.formatCount
 import com.wlgh.hgtv.ui.formatTime
 import com.wlgh.hgtv.ui.stripHtml
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import com.wlgh.hgtv.data.FeedPage
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-private sealed interface PhoneRoute {
+internal sealed interface PhoneRoute {
     data class Book(val reading: Reading) : PhoneRoute
     data object Home : PhoneRoute
-    data class Search(val initialQuery: String = "") : PhoneRoute
+    class Search(initialQuery: String = "") : PhoneRoute {
+        var query by mutableStateOf(initialQuery)
+        var submitted by mutableStateOf(initialQuery.trim())
+            private set
+        var grid by mutableStateOf(PhoneGridState())
+            private set
+
+        fun submit() {
+            if (submitted == query.trim()) return
+            submitted = query.trim()
+            grid = PhoneGridState()
+        }
+    }
     data class Detail(val id: String, val title: String, val startEp: Int? = null) : PhoneRoute
     data class Player(val video: Video, val ep: Int) : PhoneRoute
     data class Post(val id: String) : PhoneRoute
@@ -124,12 +139,17 @@ private sealed interface PhoneRoute {
     class Tag(val slug: String, val title: String) : PhoneRoute { val grid = PhoneGridState() }
 }
 
+// 历史/收藏入口只自动播放一次。忽略已离开详情页后才返回的回调。
+internal fun MutableList<PhoneRoute>.startPlayer(detail: PhoneRoute.Detail, video: Video, ep: Int) {
+    if (lastOrNull() !== detail) return
+    if (detail.startEp != null) this[lastIndex] = detail.copy(startEp = null)
+    add(PhoneRoute.Player(video, ep))
+}
+
 // 随导航栈保留列表与像素偏移，不把整页视频塞入 Activity 的保存状态。
-private class PhoneGridState {
-    val scroll = LazyGridState()
-    val items = mutableStateListOf<Video>()
-    var page by mutableIntStateOf(0)
-    var pages by mutableIntStateOf(1)
+internal class PhoneGridState {
+    val scroll by lazy { LazyGridState() }
+    val pager = FeedPager<Video> { it.id }
 }
 
 private class LibraryState {
@@ -173,6 +193,7 @@ fun AppRoot() {
     val backStack = remember { mutableStateListOf<PhoneRoute>(PhoneRoute.Home) }
     var homeTab by remember { mutableIntStateOf(0) }
     val library = remember { LibraryState() }
+    val home = remember { HomeFeedState() }
 
     fun push(route: PhoneRoute) {
         backStack.add(route)
@@ -190,6 +211,7 @@ fun AppRoot() {
             onBook = { push(PhoneRoute.Book(it)) },
             selectedTab = homeTab,
             library = library,
+            home = home,
             onSelectTab = { homeTab = it },
             onSearch = { push(PhoneRoute.Search()) },
             onVideo = { push(PhoneRoute.Detail(it.id, it.title)) },
@@ -199,20 +221,22 @@ fun AppRoot() {
             onHistory = { id, title, ep -> push(PhoneRoute.Detail(id, title, ep)) }
         )
         is PhoneRoute.Search -> PhoneSearch(
-            initialQuery = current.initialQuery,
+            state = current,
             onBack = ::pop,
             onVideo = { push(PhoneRoute.Detail(it.id, it.title)) },
             onTag = { slug, title -> push(PhoneRoute.Tag(slug, title)) }
         )
-        is PhoneRoute.Detail -> PhoneDetail(
-            id = current.id,
-            title = current.title,
-            startEp = current.startEp,
-            onBack = ::pop,
-            onPlay = { video, ep -> push(PhoneRoute.Player(video, ep)) },
-            onOpen = { video -> push(PhoneRoute.Detail(video.id, video.title)) },
-            onTag = { keyword -> push(PhoneRoute.Search(keyword)) }
-        )
+        is PhoneRoute.Detail -> compositionKey(current.id) {
+            PhoneDetail(
+                id = current.id,
+                title = current.title,
+                startEp = current.startEp,
+                onBack = ::pop,
+                onPlay = { video, ep -> backStack.startPlayer(current, video, ep) },
+                onOpen = { video -> push(PhoneRoute.Detail(video.id, video.title)) },
+                onTag = { keyword -> push(PhoneRoute.Search(keyword)) }
+            )
+        }
         is PhoneRoute.Player -> PhonePlayer(
             video = current.video,
             initialEp = current.ep,
@@ -241,6 +265,7 @@ fun AppRoot() {
 
 @Composable
 private fun PhoneHome(
+    home: HomeFeedState,
     library: LibraryState,
     onBook: (Reading) -> Unit,
     selectedTab: Int,
@@ -317,7 +342,7 @@ private fun PhoneHome(
         // 主内容区
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (selectedTab) {
-                0 -> if (site == Site.HG) HomeFeed(onVideo, onTopic, onTag)
+                0 -> if (site == Site.HG) HomeFeed(home, onVideo, onTopic, onTag)
                     else SourceFeed(onVideo, onTopic) { index ->
                         library.selectChannel(index)
                         onSelectTab(1)
@@ -403,47 +428,26 @@ private fun PhoneChip(text: String, selected: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun HomeFeed(
+    home: HomeFeedState,
     onVideo: (Video) -> Unit,
     onTopic: (String, String) -> Unit,
     onTag: (String, String) -> Unit
 ) {
     val api = LocalApi.current
-    var featured by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var latest by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var original by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var hot by remember { mutableStateOf<List<Video>>(emptyList()) }
-    var topics by remember { mutableStateOf<List<Topic>>(emptyList()) }
-    var tags by remember { mutableStateOf<List<Tag>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    var loading by remember { mutableStateOf(!home.complete) }
     var error by remember { mutableStateOf<String?>(null) }
     var retryKey by remember { mutableIntStateOf(0) }
 
-    // 并行拉取首页所有分区，显著降低首屏等待时间
-    LaunchedEffect(retryKey) {
+    LaunchedEffect(home, retryKey) {
+        if (home.complete) return@LaunchedEffect
         loading = true
         error = null
-        coroutineScope {
-            val f = async { runCatching { api.featured(20) }.getOrDefault(emptyList()) }
-            val l = async { runCatching { api.category("ai-duanju", 1, 20, "latest").items }.getOrDefault(emptyList()) }
-            val o = async { runCatching { api.original(1, 20).items }.getOrDefault(emptyList()) }
-            val h = async { runCatching { api.category("ai-duanju", 1, 20, "hot").items }.getOrDefault(emptyList()) }
-            val tp = async { runCatching { api.topics() }.getOrDefault(emptyList()) }
-            val tg = async { runCatching { api.tagCategories().flatMap { it.tags }.take(28) }.getOrDefault(emptyList()) }
-            featured = f.await()
-            latest = l.await()
-            original = o.await()
-            hot = h.await()
-            topics = tp.await()
-            tags = tg.await()
-        }
-        if (featured.isEmpty() && latest.isEmpty() && original.isEmpty() &&
-            hot.isEmpty() && tags.isEmpty() && topics.isEmpty()) {
-            error = "首页内容加载失败，请检查网络连接"
-        }
+        home.load(api, 28)
+        if (!home.hasContent) error = "首页内容加载失败，请检查网络连接"
         loading = false
     }
 
-    if (loading) {
+    if (loading && !home.hasContent) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = Amber)
         }
@@ -465,6 +469,12 @@ private fun HomeFeed(
         return
     }
 
+    val featured = home.featured
+    val latest = home.latest
+    val hot = home.hot
+    val original = home.original
+    val tags = home.tags
+    val topics = home.topics
     val spotlight = featured.firstOrNull() ?: hot.firstOrNull() ?: latest.firstOrNull()
     val sections = listOf(
         "精选推荐" to featured, "最近上新" to latest, "黄果原创" to original, "热播短剧" to hot
@@ -476,16 +486,16 @@ private fun HomeFeed(
         modifier = Modifier.fillMaxSize()
     ) {
         if (spotlight != null) {
-            item {
+            item(key = "spotlight") {
                 SpotlightHeroCard(spotlight, onClick = { onVideo(spotlight) })
             }
         }
         sections.forEach { (title, videos) ->
             val rest = videos.filterNot { it.id == spotlight?.id }
-            if (rest.isNotEmpty()) item { HomeVideoSection(title, rest, onVideo) }
+            if (rest.isNotEmpty()) item(key = title) { HomeVideoSection(title, rest, onVideo) }
         }
         if (tags.isNotEmpty()) {
-            item {
+            item(key = "tags") {
                 Column {
                     SectionHeader("热门标签")
                     LazyRow(
@@ -500,7 +510,7 @@ private fun HomeFeed(
             }
         }
         if (topics.isNotEmpty()) {
-            item {
+            item(key = "topics") {
                 Column {
                     SectionHeader("专题推荐")
                     LazyRow(
@@ -567,6 +577,9 @@ private fun SourceSettings() {
                 Text("提前缓冲片头，会额外使用流量", fontSize = 12.sp, color = Muted)
             }
             Switch(preload, { preload = it; Store.setPreload(context, it) })
+        }
+        CacheSettings { enabled, clear ->
+            TextButton(onClick = clear, enabled = enabled) { Text("清理缓存", color = Amber) }
         }
     }
 }
@@ -915,6 +928,43 @@ private fun RankFeed(onVideo: (Video) -> Unit) {
 }
 
 @Composable
+private fun <T> AutoPaging(
+    pager: FeedPager<T>,
+    request: suspend (Int) -> FeedPage<T>,
+    nearEnd: (Int) -> Boolean,
+    content: @Composable (PageState<T>, () -> Unit) -> Unit
+) {
+    val page by pager.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(pager, page.items.size) {
+        snapshotFlow {
+            !page.loading && page.nextPage != null && page.error == null && nearEnd(page.items.size)
+        }.first { it }
+        pager.loadNext(request)
+    }
+    content(page) { scope.launch { pager.loadNext(request) } }
+}
+
+@Composable
+private fun PageFooter(page: PageState<*>, retry: () -> Unit) {
+    Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+        when {
+            page.error != null -> TextButton(onClick = retry) { Text("加载失败，点击重试", color = Amber) }
+            page.loading -> CircularProgressIndicator(Modifier.size(22.dp), color = Amber)
+            page.nextPage != null -> TextButton(onClick = retry) { Text("加载更多", color = Amber) }
+            page.items.isEmpty() -> Text("暂无内容", color = Muted, fontSize = 13.sp)
+            else -> Text("已显示全部 ${page.items.size} 条", color = Muted, fontSize = 12.sp)
+        }
+    }
+}
+
+private fun LazyGridState.nearEnd(count: Int): Boolean {
+    val visible = layoutInfo.visibleItemsInfo
+    val columns = (visible.maxOfOrNull { it.column } ?: 0) + 1
+    return nearGridEnd(visible.lastOrNull()?.index ?: -1, count, columns.coerceAtLeast(1))
+}
+
+@Composable
 private fun PagedVideoGrid(
     key: Any,
     load: suspend (Int) -> VideoPage,
@@ -923,93 +973,25 @@ private fun PagedVideoGrid(
     showRankBadge: Boolean = false,
     header: @Composable () -> Unit = {}
 ) = compositionKey(key) {
-    val items = grid.items
-    val started = grid.page > 0
-    var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-
-    suspend fun fetch() {
-        if (loading) return
-        loading = true
-        error = null
-        try {
-            val result = load(grid.page + 1)
-            val existingIds = items.mapTo(HashSet()) { it.id }
-            items.addAll(result.items.filter { existingIds.add(it.id) })
-            grid.page = result.page
-            grid.pages = result.pages
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            error = e.message ?: "加载失败"
-        } finally {
-            loading = false
-        }
-    }
-
-    LaunchedEffect(grid) {
-        if (grid.page == 0) fetch()
-    }
-
     Column(Modifier.fillMaxSize()) {
         header()
-        error?.let { msg ->
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+        AutoPaging(grid.pager, load, grid.scroll::nearEnd) { page, retry ->
+            LazyVerticalGrid(
+                state = grid.scroll,
+                columns = GridCells.Adaptive(minSize = 100.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxWidth().weight(1f)
             ) {
-                Text(msg, color = Danger, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                TextButton(onClick = { scope.launch { fetch() } }) {
-                    Text("重试", color = Amber)
+                gridItemsIndexed(page.items, key = { _, video -> video.id }) { index, video ->
+                    PosterCard(
+                        video = video,
+                        rank = if (showRankBadge) index + 1 else null,
+                        onClick = { onVideo(video) }
+                    )
                 }
-            }
-        }
-        if (!started && loading) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Amber)
-            }
-            return@Column
-        }
-        LazyVerticalGrid(
-            state = grid.scroll,
-            columns = GridCells.Adaptive(minSize = 100.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.fillMaxWidth().weight(1f)
-        ) {
-            gridItemsIndexed(items) { index, video ->
-                PosterCard(
-                    video = video,
-                    rank = if (showRankBadge) index + 1 else null,
-                    onClick = { onVideo(video) }
-                )
-            }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                if (started) {
-                    Box(
-                        Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (grid.page < grid.pages) {
-                            TextButton(
-                                onClick = { scope.launch { fetch() } },
-                                enabled = !loading
-                            ) {
-                                Text(
-                                    if (loading) "加载中…" else "加载更多",
-                                    color = Amber,
-                                    fontSize = 13.sp
-                                )
-                            }
-                        } else if (items.isNotEmpty()) {
-                            Text("已显示全部 ${items.size} 部", color = Muted, fontSize = 12.sp)
-                        } else {
-                            Text("暂无内容", color = Muted, fontSize = 13.sp)
-                        }
-                    }
-                }
+                item(span = { GridItemSpan(maxLineSpan) }) { PageFooter(page, retry) }
             }
         }
     }
@@ -1174,34 +1156,18 @@ private fun TopicFeed(onTopic: (String, String) -> Unit) {
 @Composable
 private fun PostFeed(onPost: (String) -> Unit) {
     val api = LocalApi.current
-    var posts by remember { mutableStateOf<List<Post>>(emptyList()) }
-    var page by remember { mutableIntStateOf(1) }
-    var pages by remember { mutableIntStateOf(1) }
-    var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(page) {
-        loading = true
-        error = null
-        runCatching { api.posts(page) }
-            .onSuccess { result ->
-                posts = if (page == 1) result.items else posts + result.items
-                pages = result.pages
-            }
-            .onFailure { error = it.message }
-        loading = false
-    }
-
-    Column(Modifier.fillMaxSize()) {
-        error?.let { Text(it, color = Danger, modifier = Modifier.padding(16.dp)) }
+    val pager = remember(api) { FeedPager<Post> { it.id } }
+    val scroll = rememberLazyGridState()
+    AutoPaging(pager, { api.posts(it) }, scroll::nearEnd) { page, retry ->
         LazyVerticalGrid(
+            state = scroll,
             columns = GridCells.Fixed(2),
             contentPadding = PaddingValues(14.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.fillMaxWidth().weight(1f)
+            modifier = Modifier.fillMaxSize()
         ) {
-            gridItemsIndexed(posts) { _, post ->
+            gridItemsIndexed(page.items, key = { _, post -> post.id }) { _, post ->
                 Column(
                     Modifier
                         .clip(RoundedCornerShape(12.dp))
@@ -1233,17 +1199,7 @@ private fun PostFeed(onPost: (String) -> Unit) {
                     )
                 }
             }
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                    if (page < pages) {
-                        TextButton(onClick = { page += 1 }, enabled = !loading) {
-                            Text(if (loading) "加载中…" else "加载更多", color = Amber)
-                        }
-                    } else if (posts.isNotEmpty()) {
-                        Text("已加载全部", color = Muted, fontSize = 12.sp)
-                    }
-                }
-            }
+            item(span = { GridItemSpan(maxLineSpan) }) { PageFooter(page, retry) }
         }
     }
 }
@@ -1251,32 +1207,18 @@ private fun PostFeed(onPost: (String) -> Unit) {
 @Composable
 private fun BlogFeed(onPost: (String) -> Unit) {
     val api = LocalApi.current
-    var posts by remember { mutableStateOf<List<Post>>(emptyList()) }
-    var page by remember { mutableIntStateOf(1) }
-    var pages by remember { mutableIntStateOf(1) }
-    var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(page) {
-        loading = true
-        error = null
-        runCatching { api.blog(page) }
-            .onSuccess { result ->
-                posts = if (page == 1) result.items else posts + result.items
-                pages = result.pages
-            }
-            .onFailure { error = it.message }
-        loading = false
-    }
-
-    Column(Modifier.fillMaxSize()) {
-        error?.let { Text(it, color = Danger, modifier = Modifier.padding(16.dp)) }
+    val pager = remember(api) { FeedPager<Post> { it.id } }
+    val scroll = rememberLazyListState()
+    AutoPaging(pager, { api.blog(it) }, { count ->
+        nearGridEnd(scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1, count, 1)
+    }) { page, retry ->
         LazyColumn(
+            state = scroll,
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.fillMaxWidth().weight(1f)
+            modifier = Modifier.fillMaxSize()
         ) {
-            items(posts) { post ->
+            items(page.items, key = { it.id }) { post ->
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -1320,17 +1262,7 @@ private fun BlogFeed(onPost: (String) -> Unit) {
                     }
                 }
             }
-            item {
-                Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                    if (page < pages) {
-                        TextButton(onClick = { page += 1 }, enabled = !loading) {
-                            Text(if (loading) "加载中…" else "加载更多", color = Amber)
-                        }
-                    } else if (posts.isNotEmpty()) {
-                        Text("已加载全部", color = Muted, fontSize = 12.sp)
-                    }
-                }
-            }
+            item { PageFooter(page, retry) }
         }
     }
 }
@@ -1435,7 +1367,7 @@ private fun MineFeed(onHistory: (String, String, Int) -> Unit) {
                         Column(
                             Modifier
                                 .weight(1f)
-                                .clickable { onHistory(item.id, item.title, 1) }
+                                .clickable { onHistory(item.id, item.title, history.firstOrNull { it.id == item.id }?.ep ?: 1) }
                         ) {
                             CoverImage(
                                 item.cover,
@@ -1474,18 +1406,18 @@ private fun MineFeed(onHistory: (String, String, Int) -> Unit) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PhoneSearch(
-    initialQuery: String = "",
+    state: PhoneRoute.Search,
     onBack: () -> Unit,
     onVideo: (Video) -> Unit,
     onTag: (String, String) -> Unit
 ) {
     val api = LocalApi.current
     BackHandler(onBack = onBack)
-    var query by remember(initialQuery) { mutableStateOf(initialQuery) }
-    var submitted by remember(initialQuery) { mutableStateOf(initialQuery.trim()) }
+    val submitted = state.submitted
     var hotTags by remember { mutableStateOf<List<Tag>>(emptyList()) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(submitted) {
+        if (submitted.isNotBlank() || hotTags.isNotEmpty()) return@LaunchedEffect
         hotTags = runCatching { api.tagCategories().flatMap { it.tags }.take(18) }
             .getOrDefault(emptyList())
     }
@@ -1507,19 +1439,19 @@ private fun PhoneSearch(
                 BackChevronIcon(tint = TextPrimary, size = 20.dp)
             }
             OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
+                value = state.query,
+                onValueChange = { state.query = it },
                 singleLine = true,
                 placeholder = { Text("输入短剧/漫剧名称", color = Muted, fontSize = 14.sp) },
                 trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = ""; submitted = "" }) {
+                    if (state.query.isNotEmpty()) {
+                        IconButton(onClick = { state.query = ""; state.submit() }) {
                             Icon(Icons.Filled.Close, contentDescription = "清除", tint = Muted, modifier = Modifier.size(18.dp))
                         }
                     }
                 },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { submitted = query.trim() }),
+                keyboardActions = KeyboardActions(onSearch = { state.submit() }),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Amber,
                     unfocusedBorderColor = BorderSubtle,
@@ -1531,7 +1463,7 @@ private fun PhoneSearch(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.weight(1f)
             )
-            TextButton(onClick = { submitted = query.trim() }) {
+            TextButton(onClick = { state.submit() }) {
                 Text("搜索", color = Amber, fontWeight = FontWeight.Bold)
             }
         }
@@ -1554,6 +1486,7 @@ private fun PhoneSearch(
         } else {
             PagedVideoGrid(
                 key = "search:$submitted",
+                grid = state.grid,
                 load = { page -> api.search(submitted, page) },
                 onVideo = onVideo
             )
@@ -1647,7 +1580,6 @@ private fun PhoneDetail(
     var savedHistory by remember { mutableStateOf(api.store.historyFor(context, id)) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
-    var autoStarted by remember { mutableStateOf(false) }
     var expandDesc by remember { mutableStateOf(false) }
     var epReversed by remember { mutableStateOf(false) }
     var selectedChunk by remember { mutableIntStateOf(0) }
@@ -1668,8 +1600,7 @@ private fun PhoneDetail(
 
     LaunchedEffect(video, startEp) {
         val v = video
-        if (!autoStarted && v != null && startEp != null) {
-            autoStarted = true
+        if (v != null && startEp != null) {
             onPlay(v, startEp)
         }
     }
@@ -1695,7 +1626,7 @@ private fun PhoneDetail(
                     if (v.episodes.isNotEmpty()) v.episodes.sortedBy { it.num }
                     else (1..v.episodeCount.coerceAtLeast(1)).map { Episode(it) }
                 }
-                val resumeEp = startEp ?: savedHistory?.ep
+                val resumeEp = (startEp ?: savedHistory?.ep)?.takeIf { num -> episodes.any { it.num == num } }
                 val primaryEp = resumeEp ?: episodes.firstOrNull()?.num ?: 1
                 val ordered = remember(episodes, epReversed) { if (epReversed) episodes.reversed() else episodes }
                 val chunks = remember(ordered) { ordered.chunked(30) }

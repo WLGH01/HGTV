@@ -42,7 +42,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -109,7 +108,8 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
     val maxEp = episodes.lastOrNull()?.num ?: 1
 
     var ep by remember { mutableIntStateOf(episodes.firstOrNull { it.num == initialEp }?.num ?: minEp) }
-    var speed by remember { mutableFloatStateOf(1f) }
+    val nextEp = remember(episodes, ep) { episodes.adjacent(ep, true) }
+    val speed = session.speed
     var resizeMode by remember { mutableStateOf(VideoResizeMode.FIT) }
     var loading by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(false) }
@@ -140,20 +140,13 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         toastSeq += 1
     }
 
-    fun persistProgress() {
-        val pos = player.currentPosition.coerceAtLeast(0L)
-        if (pos > 0L && player.currentMediaItem?.mediaId == ep.toString()) {
-            api.store.updateHistoryPosition(context, video.id, ep, pos)
-        }
-    }
-
     fun switchEpisode(targetEp: Int) {
         val clamped = episodes.firstOrNull { it.num == targetEp }?.num ?: return
         if (clamped == ep) {
             panel = TvPlayerPanel.NONE
             return
         }
-        persistProgress()
+        session.persistProgress()
         autoNextCountdown = null
         panel = TvPlayerPanel.NONE
         ep = clamped
@@ -178,12 +171,12 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
 
     fun openControls() {
         panel = TvPlayerPanel.CONTROLS
-        player.pause()
+        session.pause()
     }
 
     fun closePanel(resumePlayback: Boolean) {
         panel = TvPlayerPanel.NONE
-        if (resumePlayback) player.play()
+        if (resumePlayback) session.play()
         runCatching { rootFocus.requestFocus() }
     }
 
@@ -198,14 +191,10 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
             }
             panel == TvPlayerPanel.CONTROLS -> closePanel(true)
             else -> {
-                persistProgress()
+                session.persistProgress()
                 onBack()
             }
         }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { persistProgress() }
     }
 
     LaunchedEffect(ep, reloadNonce) {
@@ -213,7 +202,7 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         error = null
         autoNextCountdown = null
         panel = TvPlayerPanel.NONE
-        player.pause()
+        session.pause()
         val saved = api.store.historyFor(context, video.id)
         val resumeMs = if (saved != null && saved.ep == ep && saved.positionMs > 5_000L) {
             saved.positionMs
@@ -222,13 +211,13 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         }
         runCatching { session.select(ep) }
             .onSuccess {
-                player.setPlaybackSpeed(speed)
+                player.setPlaybackSpeed(session.speed)
                 player.prepare()
                 if (resumeMs > 0L) {
                     player.seekTo(resumeMs)
                     showToast("已续播至 ${formatTime(resumeMs)}")
                 }
-                player.play()
+                session.play()
                 api.store.addHistory(context, video, ep, resumeMs)
             }
             .onFailure {
@@ -246,7 +235,7 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
 
     LaunchedEffect(ep, isPlaying, loading, reloadNonce) {
         if (isPlaying && !loading && player.currentMediaItem?.mediaId == ep.toString()) {
-            episodes.firstOrNull { it.num > ep }?.let { session.preload(it.num) }
+            nextEp?.let { session.preload(it) }
         }
     }
 
@@ -255,7 +244,7 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
     }
 
     val latestEp by rememberUpdatedState(ep)
-    val latestMaxEp by rememberUpdatedState(maxEp)
+    val latestNextEp by rememberUpdatedState(nextEp)
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayerError(failure: androidx.media3.common.PlaybackException) {
@@ -271,7 +260,7 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
 
             override fun onPlaybackStateChanged(state: Int) {
                 isBuffering = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_ENDED && latestEp < latestMaxEp) {
+                if (state == Player.STATE_ENDED && latestNextEp != null && player.currentMediaItem?.mediaId == latestEp.toString()) {
                     autoNextCountdown = 3
                 }
             }
@@ -280,18 +269,20 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         onDispose { player.removeListener(listener) }
     }
 
-    LaunchedEffect(autoNextCountdown) {
+    LaunchedEffect(autoNextCountdown, session.foreground) {
+        if (!session.foreground) return@LaunchedEffect
         val count = autoNextCountdown ?: return@LaunchedEffect
         if (count <= 0) {
             autoNextCountdown = null
-            if (ep < maxEp) episodes.adjacent(ep, true)?.let { switchEpisode(it) }
+            nextEp?.let { switchEpisode(it) }
         } else {
             delay(1000)
             if (autoNextCountdown == count) autoNextCountdown = count - 1
         }
     }
 
-    LaunchedEffect(player) {
+    LaunchedEffect(player, session.foreground) {
+        if (!session.foreground) return@LaunchedEffect
         var tick = 0
         while (true) {
             seekPosition = player.currentPosition.coerceAtLeast(0L)
@@ -299,7 +290,7 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
             duration = player.duration.coerceAtLeast(0L)
             tick += 1
             if (tick % 10 == 0 && player.isPlaying && seekPosition > 3_000L) {
-                api.store.updateHistoryPosition(context, video.id, ep, seekPosition)
+                session.persistProgress(flush = tick % 30 == 0)
             }
             delay(500)
         }
@@ -488,9 +479,9 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (autoNextCountdown != null) {
+            if (autoNextCountdown != null && nextEp != null) {
                 Text(
-                    "${autoNextCountdown} 秒后自动播放第 ${ep + 1} 集（按返回键取消）",
+                    "${autoNextCountdown} 秒后自动播放第 $nextEp 集（按返回键取消）",
                     color = TextPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -679,7 +670,7 @@ internal fun TvPlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                 Spacer(Modifier.height(12.dp))
                 when (panel) {
                     TvPlayerPanel.SPEED -> TvSpeedDrawer(speed) { value ->
-                        speed = value
+                        session.chooseSpeed(value)
                         showToast("已切换倍速 ${speedLabel(value)}")
                         closePanel(true)
                     }

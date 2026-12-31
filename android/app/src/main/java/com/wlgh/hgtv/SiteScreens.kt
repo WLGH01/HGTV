@@ -122,3 +122,48 @@ internal fun Reader(book: Reading, onBack: () -> Unit) {
         }
     }
 }
+
+@Composable
+internal fun CacheSettings(button: @Composable (Boolean, () -> Unit) -> Unit) {
+    var size by remember { mutableStateOf<CoverLoader.CacheSize?>(null) }
+    var status by remember { mutableStateOf("正在统计…") }
+    var busy by remember { mutableStateOf(true) }
+    val scope = rememberCoroutineScope()
+
+    suspend fun refresh(clear: Boolean) {
+        try {
+            val current = CoverLoader.cacheSize(clear)
+            size = current
+            status = when {
+                !clear -> ""
+                current.disk == 0L -> "已清理"
+                else -> "部分文件未能清理"
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            status = "缓存操作失败，请重试"
+        } finally {
+            busy = false
+        }
+    }
+
+    LaunchedEffect(Unit) { refresh(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("封面缓存", fontSize = 15.sp)
+            size?.let {
+                Text("磁盘 %.1f / 48 MB · 内存 %.1f MB".format(it.disk / 1048576.0, it.memory / 1048576.0),
+                    color = Muted, fontSize = 12.sp)
+            }
+            if (status.isNotBlank()) Text(status, color = Muted, fontSize = 12.sp)
+        }
+        button(!busy) {
+            if (!busy) {
+                busy = true
+                status = "正在清理…"
+                scope.launch { refresh(true) }
+            }
+        }
+    }
+}

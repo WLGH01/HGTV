@@ -31,27 +31,14 @@ class Api(val site: Site) {
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
 
-    private suspend fun getText(url: String): String = suspendCancellableCoroutine { result ->
+    private suspend fun getText(url: String): String {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", UA)
             .header("Accept", "text/html,application/json,text/plain,*/*")
             .header("Referer", SITE + "/")
             .build()
-        val call = client.newCall(request)
-        result.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) = result.resumeWith(Result.failure(e))
-
-            override fun onResponse(call: Call, response: Response) {
-                result.resumeWith(runCatching {
-                    response.use {
-                        if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
-                        it.body?.string().orEmpty()
-                    }
-                })
-            }
-        })
+        return client.newCall(request).awaitText()
     }
 
     private suspend fun getJson(path: String): JSONObject =
@@ -550,4 +537,20 @@ class Api(val site: Site) {
     }
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
+}
+
+internal suspend fun Call.awaitText(prefix: String = ""): String = suspendCancellableCoroutine { result ->
+    result.invokeOnCancellation { cancel() }
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) = result.resumeWith(Result.failure(e))
+
+        override fun onResponse(call: Call, response: Response) {
+            result.resumeWith(runCatching {
+                response.use {
+                    if (!it.isSuccessful) throw IOException("${prefix}HTTP ${it.code}")
+                    it.body?.string().orEmpty()
+                }
+            })
+        }
+    })
 }

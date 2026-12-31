@@ -14,7 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 
-class TvVideoPagerTest {
+class FeedPagerTest {
     private fun page(number: Int, pages: Int, vararg ids: String) =
         VideoPage(ids.map { Video(it, it, "", "") }, number, pages)
 
@@ -30,27 +30,29 @@ class TvVideoPagerTest {
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val calls = mutableListOf<Int>()
-        val pager = TvVideoPager { number ->
+        val pager = FeedPager<Video> { it.id }
+        val request: suspend (Int) -> VideoPage = { number ->
             calls.add(number)
             started.complete(Unit)
             release.await()
             page(number, 2, number.toString())
         }
-        val inFlight = launch { pager.loadNext() }
+        val inFlight = launch { pager.loadNext(request) }
         started.await()
-        repeat(30) { pager.loadNext() }
+        repeat(30) { pager.loadNext(request) }
         assertTrue(pager.state.value.loading)
         release.complete(Unit)
         inFlight.join()
-        pager.loadNext()
-        pager.loadNext()
+        pager.loadNext(request)
+        pager.loadNext(request)
         assertEquals(listOf(1, 2), calls)
         assertNull(pager.state.value.nextPage)
     }
 
     @Test fun failureKeepsCardsAndRetriesSamePage() = runBlocking {
         val calls = mutableListOf<Int>()
-        val pager = TvVideoPager { number ->
+        val pager = FeedPager<Video> { it.id }
+        val request: suspend (Int) -> VideoPage = { number ->
             calls.add(number)
             when (calls.size) {
                 1 -> page(1, 2, "a", "b")
@@ -58,44 +60,46 @@ class TvVideoPagerTest {
                 else -> page(2, 2, "b", "c", "c")
             }
         }
-        pager.loadNext()
-        val first = pager.state.value.videos
-        pager.loadNext()
+        pager.loadNext(request)
+        val first = pager.state.value.items
+        pager.loadNext(request)
         assertNotNull(pager.state.value.error)
-        assertEquals(first, pager.state.value.videos)
+        assertEquals(first, pager.state.value.items)
         assertFalse(pager.state.value.loading)
-        pager.loadNext()
+        pager.loadNext(request)
         assertEquals(listOf(1, 2, 2), calls)
-        assertEquals(listOf("a", "b", "c"), pager.state.value.videos.map { it.id })
+        assertEquals(listOf("a", "b", "c"), pager.state.value.items.map { it.id })
         assertNull(pager.state.value.error)
     }
 
     @Test fun cancelledRequestCanResumeOnReturn() = runBlocking {
         val started = CompletableDeferred<Unit>()
         var pause = true
-        val pager = TvVideoPager { number ->
+        val pager = FeedPager<Video> { it.id }
+        val request: suspend (Int) -> VideoPage = { number ->
             if (pause) {
                 started.complete(Unit)
                 CompletableDeferred<Unit>().await()
             }
             page(number, 1, "a")
         }
-        val job = launch { pager.loadNext() }
+        val job = launch { pager.loadNext(request) }
         started.await()
         job.cancelAndJoin()
-        assertEquals(TvPageState(), pager.state.value)
+        assertEquals(PageState<Video>(), pager.state.value)
         pause = false
-        pager.loadNext()
-        assertEquals(1, pager.state.value.videos.size)
+        pager.loadNext(request)
+        assertEquals(1, pager.state.value.items.size)
     }
 
     @Test fun repeatedLastPageStopsFurtherRequests() = runBlocking {
         var requests = 0
-        val pager = TvVideoPager { number ->
+        val pager = FeedPager<Video> { it.id }
+        val request: suspend (Int) -> VideoPage = { number ->
             requests++
             page(number, 9, "a")
         }
-        repeat(5) { pager.loadNext() }
+        repeat(5) { pager.loadNext(request) }
         assertEquals(2, requests)
         assertNull(pager.state.value.nextPage)
     }

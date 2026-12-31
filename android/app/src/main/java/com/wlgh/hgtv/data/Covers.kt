@@ -56,8 +56,9 @@ object CoverLoader {
     private class Pending(val task: Deferred<Bitmap?>, var readers: Int = 0)
     private val inFlight = mutableMapOf<String, Pending>()
 
-    @Volatile
-    private var diskDir: File? = null
+    private val diskLock = Any()
+    private var disk: CoverDiskCache? = null
+    @Volatile private var generation = 0L
 
     private val cache = object : LruCache<String, Bitmap>(
         (Runtime.getRuntime().maxMemory() / 6).toInt().coerceAtLeast(16 * 1024 * 1024)
@@ -67,11 +68,28 @@ object CoverLoader {
     }
 
     fun init(context: Context) {
-        if (diskDir != null) return
         val dir = File(context.cacheDir, "cover_cache")
-        if (!dir.exists() && !dir.mkdirs()) return
-        diskDir = dir
-        scope.launch { trimDisk(dir) }
+        scope.launch {
+            synchronized(diskLock) {
+                if (disk == null) {
+                    disk = CoverDiskCache(dir, DISK_LIMIT).also { it.initialize() }
+                }
+            }
+        }
+    }
+
+    data class CacheSize(val memory: Long, val disk: Long)
+
+    suspend fun cacheSize(clear: Boolean = false): CacheSize = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        synchronized(diskLock) {
+            if (clear) {
+                // 清理前已在下载的封面可继续展示，但不能写回缓存。
+                generation++
+                cache.evictAll()
+            }
+            val bytes = if (clear) disk?.clear() else disk?.size()
+            CacheSize(cache.size().toLong(), bytes ?: 0L)
+        }
     }
 
     fun peek(site: Site, url: String): Bitmap? = cache.get(site.storageKey(url))
@@ -81,8 +99,10 @@ object CoverLoader {
         val key = site.storageKey(url)
         peek(site, url)?.let { return it }
         val request = synchronized(inFlight) {
-            inFlight.getOrPut(key) { Pending(scope.async { fetch(site, url, key) }) }
-                .also { it.readers++ }
+            inFlight.getOrPut(key) {
+                val version = generation
+                Pending(scope.async { fetch(site, url, key, version) })
+            }.also { it.readers++ }
         }
         try {
             return request.task.await()
@@ -95,18 +115,24 @@ object CoverLoader {
         }
     }
 
-    private suspend fun fetch(site: Site, url: String, key: String): Bitmap? {
+    private suspend fun fetch(site: Site, url: String, key: String, version: Long): Bitmap? {
         cache.get(key)?.let { return it }
-        val cached = readDisk(key)?.let { decodeScaled(it) }
+        val name = fileName(key)
+        val cached = runCatching { synchronized(diskLock) { disk?.read(name) } }
+            .getOrNull()?.let { decodeScaled(it) }
         val bitmap = cached ?: run {
             val raw = download(site, url) ?: return null
             val bytes = if (isImage(raw)) raw else decrypt(raw) ?: return null
             val decoded = decodeScaled(bytes) ?: return null
-            writeDisk(key, bytes)
+            synchronized(diskLock) {
+                if (version == generation) runCatching { disk?.write(name, bytes) }
+            }
             decoded
         }
         if (isTv) bitmap.prepareToDraw()
-        cache.put(key, bitmap)
+        synchronized(diskLock) {
+            if (version == generation) cache.put(key, bitmap)
+        }
         return bitmap
     }
 
@@ -134,20 +160,7 @@ object CoverLoader {
         })
     }
 
-    private fun readDisk(url: String): ByteArray? {
-        val file = fileFor(url) ?: return null
-        return runCatching {
-            if (file.exists() && file.length() > 0) file.readBytes() else null
-        }.getOrNull()
-    }
-
-    private fun writeDisk(url: String, bytes: ByteArray) {
-        val file = fileFor(url) ?: return
-        runCatching { file.writeBytes(bytes) }
-    }
-
-    private fun fileFor(url: String): File? {
-        val dir = diskDir ?: return null
+    private fun fileName(url: String): String {
         val digest = MessageDigest.getInstance("MD5")
             .digest(url.toByteArray(Charsets.UTF_8))
             .let { bytes ->
@@ -159,17 +172,7 @@ object CoverLoader {
                     }
                 }
             }
-        return File(dir, "$digest.img")
-    }
-
-    private fun trimDisk(dir: File) {
-        val files = dir.listFiles()?.sortedBy { it.lastModified() } ?: return
-        var total = files.sumOf { it.length() }
-        for (file in files) {
-            if (total <= DISK_LIMIT) break
-            total -= file.length()
-            file.delete()
-        }
+        return "$digest.img"
     }
 
     private fun decodeScaled(bytes: ByteArray): Bitmap? {

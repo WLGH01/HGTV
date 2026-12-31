@@ -1,6 +1,11 @@
 package com.wlgh.hgtv.data
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -68,7 +73,17 @@ class Store(site: Site) {
         return added
     }
 
-    fun history(context: Context): List<History> {
+    // 同站点的 Api 可以重建，历史快照和写入队列在进程内共享。
+    private fun buffer(context: Context): HistoryBuffer = synchronized(histories) {
+        histories.getOrPut(historyKey) {
+            val app = context.applicationContext
+            HistoryBuffer(readHistory(app), writer) { saveHistory(app, it) }
+        }
+    }
+
+    fun history(context: Context): List<History> = buffer(context).items
+
+    private fun readHistory(context: Context): List<History> {
         val raw = prefs(context).getString(historyKey, "[]") ?: "[]"
         return runCatching {
             val array = JSONArray(raw)
@@ -92,33 +107,13 @@ class Store(site: Site) {
         history(context).firstOrNull { it.id == id }
 
     fun addHistory(context: Context, video: Video, ep: Int, positionMs: Long = 0L) {
-        val list = history(context).filter { it.id != video.id }.toMutableList()
-        list.add(
-            0,
-            History(
-                id = video.id,
-                title = video.title,
-                cover = video.cover,
-                ep = ep,
-                time = System.currentTimeMillis(),
-                positionMs = positionMs.coerceAtLeast(0L)
-            )
-        )
-        while (list.size > 40) list.removeAt(list.lastIndex)
-        saveHistory(context, list)
+        buffer(context).add(History(
+            video.id, video.title, video.cover, ep, System.currentTimeMillis(), positionMs.coerceAtLeast(0L)
+        ))
     }
 
-    fun updateHistoryPosition(context: Context, id: String, ep: Int, positionMs: Long) {
-        val list = history(context).toMutableList()
-        val index = list.indexOfFirst { it.id == id }
-        if (index < 0) return
-        val item = list[index]
-        list[index] = item.copy(
-            ep = ep,
-            positionMs = positionMs.coerceAtLeast(0L),
-            time = System.currentTimeMillis()
-        )
-        saveHistory(context, list)
+    fun updateHistoryPosition(context: Context, id: String, ep: Int, positionMs: Long, flush: Boolean = true) {
+        buffer(context).update(id, ep, positionMs, flush)
     }
 
     private fun saveHistory(context: Context, list: List<History>) {
@@ -138,10 +133,14 @@ class Store(site: Site) {
     }
 
     fun clearHistory(context: Context) {
-        prefs(context).edit().remove(historyKey).apply()
+        buffer(context).clear()
     }
 
     companion object {
+        private val histories = mutableMapOf<String, HistoryBuffer>()
+        private val writer = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        fun speed(context: Context) = prefs(context).getFloat("speed", 1f)
+        fun setSpeed(context: Context, value: Float) = prefs(context).edit().putFloat("speed", value).apply()
         private fun prefs(context: Context) = context.getSharedPreferences("hgtv_store", Context.MODE_PRIVATE)
         fun site(context: Context) = Site.fromCode(prefs(context).getString("site", null))
         fun setSite(context: Context, site: Site) = prefs(context).edit().putString("site", site.code).apply()
@@ -151,5 +150,41 @@ class Store(site: Site) {
         fun setUiScale(context: Context, scale: Float) {
             prefs(context).edit().putFloat("ui_scale_v3", scale.coerceIn(0.6f, 1.5f)).apply()
         }
+    }
+}
+
+// 单写入者按顺序落盘，快速切集或清空时仅保留最后一份待写快照。
+internal class HistoryBuffer(
+    initial: List<Store.History>,
+    scope: CoroutineScope,
+    save: (List<Store.History>) -> Unit
+) {
+    @Volatile var items = initial
+        private set
+    private val pending = Channel<List<Store.History>>(Channel.CONFLATED)
+
+    init {
+        scope.launch {
+            for (snapshot in pending) save(snapshot)
+        }
+    }
+
+    @Synchronized fun add(item: Store.History) {
+        items = (listOf(item) + items.filterNot { it.id == item.id }).take(40)
+        pending.trySend(items)
+    }
+
+    @Synchronized fun update(id: String, ep: Int, position: Long, flush: Boolean) {
+        val index = items.indexOfFirst { it.id == id && it.ep == ep }
+        if (index < 0) return
+        items = items.toMutableList().apply {
+            this[index] = this[index].copy(positionMs = position.coerceAtLeast(0L), time = System.currentTimeMillis())
+        }
+        if (flush) pending.trySend(items)
+    }
+
+    @Synchronized fun clear() {
+        items = emptyList()
+        pending.trySend(items)
     }
 }

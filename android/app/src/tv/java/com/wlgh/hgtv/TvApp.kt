@@ -120,7 +120,6 @@ import com.wlgh.hgtv.ui.formatCount
 import com.wlgh.hgtv.ui.formatTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -139,8 +138,8 @@ private sealed interface TvRoute {
 }
 
 // 列表跟随导航栈保存，进详情再返回时复用数据、滚动位置和原卡片焦点。
-private class TvListState(request: suspend (Int) -> VideoPage) {
-    val pager = TvVideoPager(request)
+private class TvListState(val request: suspend (Int) -> VideoPage) {
+    val pager = FeedPager<Video> { it.id }
     val grid by lazy { LazyGridState() }
     var returnTo: String? = null
 }
@@ -186,40 +185,8 @@ private class TvBrowseState(api: Api) {
     var homeTrend by mutableIntStateOf(0)
     var query by mutableStateOf("")
     var search by mutableStateOf<TvListState?>(null)
-    var home by mutableStateOf<TvHomeData?>(null)
+    val home = HomeFeedState()
     var topics by mutableStateOf<List<Topic>?>(null)
-}
-
-private data class TvHomeData(
-    val featured: List<Video>,
-    val latest: List<Video>,
-    val hot: List<Video>,
-    val original: List<Video>,
-    val tags: List<Tag>
-)
-
-private suspend fun <T> optionalList(request: suspend () -> List<T>): List<T> = try {
-    request()
-} catch (cancelled: CancellationException) {
-    throw cancelled
-} catch (_: Exception) {
-    emptyList()
-}
-
-private suspend fun loadHome(api: Api, knownTopics: List<Topic>?) = withContext(Dispatchers.IO) {
-    val featured = async { optionalList { api.featured(20) } }
-    val latest = async { optionalList { api.category("ai-duanju", 1, 20, "latest").items } }
-    val hot = async { optionalList { api.category("ai-duanju", 1, 20, "hot").items } }
-    val original = async { optionalList { api.original(1, 20).items } }
-    val topics = async { knownTopics ?: optionalList { api.topics() } }
-    val tags = async { optionalList { api.tagCategories().flatMap { it.tags }.take(24) } }
-    val feed = TvHomeData(featured.await(), latest.await(), hot.await(), original.await(), tags.await())
-    val sections = topics.await()
-    check(feed.featured.isNotEmpty() || feed.latest.isNotEmpty() || feed.hot.isNotEmpty() ||
-        feed.original.isNotEmpty() || feed.tags.isNotEmpty() || sections.isNotEmpty()) {
-        "首页内容加载失败，请检查网络后重试"
-    }
-    feed to sections
 }
 
 private data class TvNavItem(val label: String, val icon: ImageVector, val route: String)
@@ -353,7 +320,7 @@ private fun TvHome(
     var history by remember { mutableStateOf<List<Store.History>>(emptyList()) }
     var favorites by remember { mutableStateOf<List<Store.Favorite>>(emptyList()) }
     var loading by remember(nav) {
-        mutableStateOf((route == "home" && browse.home == null && browse.sourceHome == null) ||
+        mutableStateOf((route == "home" && !browse.home.complete && browse.sourceHome == null) ||
             (route == "topics" && browse.topics == null) || route == "mine")
     }
     var error by remember(nav) { mutableStateOf<String?>(null) }
@@ -370,9 +337,9 @@ private fun TvHome(
                     browse.sourceHome = home
                     browse.day = home.today
                 } else {
-                    val (feed, topics) = loadHome(api, browse.topics)
-                    browse.home = feed
-                    if (topics.isNotEmpty()) browse.topics = topics
+                    browse.home.load(api, 24, browse.topics)
+                    check(browse.home.hasContent) { "首页内容加载失败，请检查网络后重试" }
+                    if (browse.home.topics.isNotEmpty()) browse.topics = browse.home.topics
                 }
                 "topics" -> browse.topics = withContext(Dispatchers.IO) { api.topics() }
                 "mine" -> {
@@ -414,7 +381,7 @@ private fun TvHome(
             Spacer(Modifier.height(12.dp))
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
-                    loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    loading && !(route == "home" && browse.home.hasContent) -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = Amber)
                     }
                     error != null -> Column(
@@ -456,10 +423,10 @@ private fun TvHome(
                             }
                         }
                     }
-                    route == "home" -> browse.home?.let { home ->
+                    route == "home" -> browse.home.let { home ->
                         TvHomeFeed(
                             home.featured, home.latest, home.hot, home.original, home.tags,
-                            browse.topics.orEmpty(), browse.homeTrend,
+                            home.topics, browse.homeTrend,
                             { browse.homeTrend = it }, onVideo, onTopic, onTag
                         )
                     }
@@ -517,7 +484,7 @@ private fun TvHomeFeed(
     onTag: (String, String) -> Unit
 ) {
     val rowScrollSpec = LocalBringIntoViewSpec.current
-    fun LazyListScope.section(content: @Composable () -> Unit) = item {
+    fun LazyListScope.section(key: String, content: @Composable () -> Unit) = item(key = key) {
         // 横向列表仍使用电视原有的焦点对齐方式。
         CompositionLocalProvider(LocalBringIntoViewSpec provides rowScrollSpec, content = content)
     }
@@ -527,8 +494,8 @@ private fun TvHomeFeed(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(bottom = 18.dp)
         ) {
-            if (featured.isNotEmpty()) section { TvSection("精选推荐", featured, onVideo) }
-            if (latest.isNotEmpty() || hot.isNotEmpty()) section {
+            if (featured.isNotEmpty()) section("featured") { TvSection("精选推荐", featured, onVideo) }
+            if (latest.isNotEmpty() || hot.isNotEmpty()) section("trends") {
                 Column {
                     val showHot = latest.isEmpty() || (trend == 1 && hot.isNotEmpty())
                     if (latest.isNotEmpty() && hot.isNotEmpty()) {
@@ -539,9 +506,9 @@ private fun TvHomeFeed(
                     TvPosterRow(if (showHot) hot else latest, onVideo)
                 }
             }
-            if (original.isNotEmpty()) section { TvSection("黄果原创", original, onVideo) }
-            if (tags.isNotEmpty()) section { TvTagRow(tags, onTag) }
-            if (topics.isNotEmpty()) section { TvTopicRow(topics, onTopic) }
+            if (original.isNotEmpty()) section("original") { TvSection("黄果原创", original, onVideo) }
+            if (tags.isNotEmpty()) section("tags") { TvTagRow(tags, onTag) }
+            if (topics.isNotEmpty()) section("topics") { TvTopicRow(topics, onTopic) }
         }
     }
 }
@@ -596,7 +563,7 @@ private fun TvSearchPage(
 ) {
     val api = LocalApi.current
     val query = browse.query
-    val hotTags = browse.home?.tags.orEmpty()
+    val hotTags = browse.home.tags
     val results = browse.search
 
     fun search() {
@@ -657,7 +624,7 @@ private fun TvVideoGrid(
     showRankBadge: Boolean = false
 ) = key(list) {
     val page by list.pager.state.collectAsState()
-    val videos = page.videos
+    val videos = page.items
     val grid = list.grid
     val scope = rememberCoroutineScope()
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -669,13 +636,13 @@ private fun TvVideoGrid(
                 !page.loading && page.nextPage != null && page.error == null &&
                     nearGridEnd(last, videos.size, columns)
             }.first { it }
-            list.pager.loadNext()
+            list.pager.loadNext(list.request)
         }
         if (videos.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 when {
                     page.error != null -> TvSmallButton("加载失败，重新加载") {
-                        scope.launch { list.pager.loadNext() }
+                        scope.launch { list.pager.loadNext(list.request) }
                     }
                     page.nextPage != null -> CircularProgressIndicator(color = Amber)
                     else -> Text("暂无内容", color = Muted, fontSize = 14.sp)
@@ -715,7 +682,7 @@ private fun TvVideoGrid(
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
                         if (page.error != null) {
-                            TvSmallButton("下一页加载失败，重试") { scope.launch { list.pager.loadNext() } }
+                            TvSmallButton("下一页加载失败，重试") { scope.launch { list.pager.loadNext(list.request) } }
                         } else {
                             Text("正在加载下一页…", color = Muted, fontSize = 14.sp)
                         }
@@ -1180,6 +1147,10 @@ private fun TvSettings(scale: Float, onScaleChange: (Float) -> Unit) {
             Store.setPreload(context, preload)
         }
         Spacer(Modifier.height(18.dp))
+        CacheSettings { enabled, clear ->
+            TvSmallButton("清理缓存", enabled = enabled, onClick = clear)
+        }
+        Spacer(Modifier.height(18.dp))
         UpdatePanel()
         Spacer(Modifier.height(18.dp))
         Text("界面比例", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -1266,7 +1237,7 @@ private fun TvDetail(
     val chunks = remember(episodes) { episodes.chunked(20) }
     val safeChunk = selectedChunk.coerceIn(0, (chunks.size - 1).coerceAtLeast(0))
     val visibleEpisodes = chunks.getOrElse(safeChunk) { episodes }
-    val resumeEp = savedHistory?.ep
+    val resumeEp = savedHistory?.ep?.takeIf { num -> episodes.any { it.num == num } }
     val primaryEp = resumeEp ?: episodes.firstOrNull()?.num ?: 1
 
     LazyColumn(

@@ -56,7 +56,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -132,7 +131,8 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
     val maxEp = episodes.lastOrNull()?.num ?: 1
 
     var ep by remember { mutableIntStateOf(episodes.firstOrNull { it.num == initialEp }?.num ?: minEp) }
-    var speed by remember { mutableFloatStateOf(1f) }
+    val nextEp = remember(episodes, ep) { episodes.adjacent(ep, true) }
+    val speed = session.speed
     var tempSpeed by remember { mutableStateOf<Float?>(null) }
     var resizeMode by remember { mutableStateOf(VideoResizeMode.FIT) }
     var loading by remember { mutableStateOf(true) }
@@ -201,13 +201,6 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         interaction += 1
     }
 
-    fun persistProgress() {
-        val pos = player.currentPosition.coerceAtLeast(0L)
-        if (pos > 0L && player.currentMediaItem?.mediaId == ep.toString()) {
-            api.store.updateHistoryPosition(context, video.id, ep, pos)
-        }
-    }
-
     DisposableEffect(landscape, locked, sheet) {
         onDispose { slide.reset() }
     }
@@ -216,7 +209,7 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         val clamped = episodes.firstOrNull { it.num == targetEp }?.num ?: return
         if (clamped == ep) return
         if (slide.waitingFor != clamped) slide.reset()
-        persistProgress()
+        session.persistProgress()
         autoNextCountdown = null
         sheet = PlayerSheet.NONE
         ep = clamped
@@ -232,7 +225,7 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
             }
             landscape -> applyOrientation(false)
             else -> {
-                persistProgress()
+                session.persistProgress()
                 onBack()
             }
         }
@@ -240,7 +233,6 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
 
     DisposableEffect(Unit) {
         onDispose {
-            persistProgress()
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             activity?.let { showSystemBars(it) }
         }
@@ -251,7 +243,7 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         loading = true
         error = null
         autoNextCountdown = null
-        player.pause()
+        session.pause()
         val savedHistory = api.store.historyFor(context, video.id)
         val resumeMs = if (savedHistory != null && savedHistory.ep == ep && savedHistory.positionMs > 5_000L) {
             savedHistory.positionMs
@@ -260,13 +252,13 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         }
         runCatching { session.select(ep) }
             .onSuccess {
-                player.setPlaybackSpeed(speed)
+                player.setPlaybackSpeed(session.speed)
                 player.prepare()
                 if (resumeMs > 0L) {
                     player.seekTo(resumeMs)
                     showToast("已续播至 ${formatTime(resumeMs)}")
                 }
-                player.play()
+                session.play()
                 api.store.addHistory(context, video, ep, resumeMs)
             }
             .onFailure {
@@ -279,7 +271,7 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
 
     LaunchedEffect(ep, isPlaying, loading, reloadNonce) {
         if (isPlaying && !loading && player.currentMediaItem?.mediaId == ep.toString()) {
-            episodes.firstOrNull { it.num > ep }?.let { session.preload(it.num) }
+            nextEp?.let { session.preload(it) }
         }
     }
 
@@ -289,7 +281,7 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
 
     // 自动连播下一集
     val latestEp by rememberUpdatedState(ep)
-    val latestMaxEp by rememberUpdatedState(maxEp)
+    val latestNextEp by rememberUpdatedState(nextEp)
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
@@ -309,7 +301,7 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
 
             override fun onPlaybackStateChanged(state: Int) {
                 isBuffering = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_ENDED && latestEp < latestMaxEp) {
+                if (state == Player.STATE_ENDED && latestNextEp != null && player.currentMediaItem?.mediaId == latestEp.toString()) {
                     autoNextCountdown = 3
                 }
             }
@@ -318,11 +310,12 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         onDispose { player.removeListener(listener) }
     }
 
-    LaunchedEffect(autoNextCountdown) {
+    LaunchedEffect(autoNextCountdown, session.foreground) {
+        if (!session.foreground) return@LaunchedEffect
         val count = autoNextCountdown ?: return@LaunchedEffect
         if (count <= 0) {
             autoNextCountdown = null
-            if (ep < maxEp) episodes.adjacent(ep, true)?.let { switchEpisode(it) }
+            nextEp?.let { switchEpisode(it) }
         } else {
             delay(1000)
             if (autoNextCountdown == count) autoNextCountdown = count - 1
@@ -330,7 +323,8 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
     }
 
     // 进度轮询 + 定期记录观看位置
-    LaunchedEffect(player) {
+    LaunchedEffect(player, session.foreground) {
+        if (!session.foreground) return@LaunchedEffect
         var tick = 0
         while (true) {
             position = player.currentPosition.coerceAtLeast(0L)
@@ -338,7 +332,7 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
             duration = player.duration.coerceAtLeast(0L)
             tick += 1
             if (tick % 10 == 0 && player.isPlaying && position > 3_000L) {
-                api.store.updateHistoryPosition(context, video.id, ep, position)
+                session.persistProgress(flush = tick % 30 == 0)
             }
             delay(500)
         }
@@ -376,8 +370,13 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
         }
     }
 
-    // 长按临时 2 倍速
-    LaunchedEffect(pressed, dragging, locked) {
+    // 长按临时 2 倍速，松手或切至后台恢复常用倍速
+    LaunchedEffect(pressed, dragging, locked, session.foreground) {
+        if (!session.foreground) {
+            pressed = false
+            tempSpeed = null
+            return@LaunchedEffect
+        }
         if (pressed && !dragging && !locked) {
             delay(360)
             if (pressed && !dragging && !locked) {
@@ -404,9 +403,12 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                         onPress = {
                             if (!locked && sheet == PlayerSheet.NONE) {
                                 pressed = true
-                                tryAwaitRelease()
-                                pressed = false
-                                if (tempSpeed != null) tempSpeed = null
+                                try {
+                                    tryAwaitRelease()
+                                } finally {
+                                    pressed = false
+                                    tempSpeed = null
+                                }
                             }
                         },
                         onTap = {
@@ -443,11 +445,11 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                                 }
                                 else -> {
                                     if (player.isPlaying) {
-                                        player.pause()
+                                        session.pause()
                                         controlsVisible = true
                                         interaction += 1
                                     } else {
-                                        player.play()
+                                        session.play()
                                         poke()
                                     }
                                 }
@@ -535,7 +537,7 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     PlayerIconButton(onClick = {
-                        persistProgress()
+                        session.persistProgress()
                         onBack()
                     }) {
                         BackChevronIcon(tint = TextPrimary, size = 20.dp)
@@ -589,7 +591,7 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                         visible = slide.incoming == null && slide.waitingFor == null && (controlsVisible || !isPlaying) && !loading && !isBuffering && error == null && !dragging && sheet == PlayerSheet.NONE,
                         isPlaying = isPlaying,
                         onClick = {
-                            if (isPlaying) player.pause() else player.play()
+                            if (isPlaying) session.pause() else session.play()
                             poke()
                         },
                         modifier = Modifier.align(Alignment.Center)
@@ -604,7 +606,7 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                         duration = duration,
                         toastText = toastText,
                         autoNextCountdown = autoNextCountdown,
-                        nextEp = ep + 1,
+                        nextEp = nextEp,
                         onPlayNextNow = { episodes.adjacent(ep, true)?.let { switchEpisode(it) } },
                         onCancelAutoNext = { autoNextCountdown = null },
                         modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp)
@@ -685,7 +687,7 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                                 .clip(CircleShape)
                                 .background(Amber)
                                 .clickable {
-                                    if (isPlaying) player.pause() else player.play()
+                                    if (isPlaying) session.pause() else session.play()
                                     poke()
                                 },
                             contentAlignment = Alignment.Center
@@ -772,7 +774,7 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                 PortraitSpeedSheet(
                     currentSpeed = speed,
                     onSelect = {
-                        speed = it
+                        session.chooseSpeed(it)
                         sheet = PlayerSheet.NONE
                         showToast("倍速 ${speedLabel(it)}")
                     },
@@ -975,7 +977,7 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                                 .clip(CircleShape)
                                 .background(Amber)
                                 .clickable {
-                                    if (isPlaying) player.pause() else player.play()
+                                    if (isPlaying) session.pause() else session.play()
                                     poke()
                                 },
                             contentAlignment = Alignment.Center
@@ -1046,7 +1048,7 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                 duration = duration,
                 toastText = toastText,
                 autoNextCountdown = autoNextCountdown,
-                nextEp = ep + 1,
+                nextEp = nextEp,
                 onPlayNextNow = { episodes.adjacent(ep, true)?.let { switchEpisode(it) } },
                 onCancelAutoNext = { autoNextCountdown = null },
                 modifier = Modifier
@@ -1081,7 +1083,7 @@ internal fun PhonePlayer(video: Video, initialEp: Int, onBack: () -> Unit) {
                 LandscapeSpeedDrawer(
                     currentSpeed = speed,
                     onSelect = {
-                        speed = it
+                        session.chooseSpeed(it)
                         sheet = PlayerSheet.NONE
                         showToast("倍速 ${speedLabel(it)}")
                     }
@@ -1205,7 +1207,7 @@ private fun PlayerStatusBadges(
     duration: Long,
     toastText: String?,
     autoNextCountdown: Int?,
-    nextEp: Int,
+    nextEp: Int?,
     onPlayNextNow: () -> Unit,
     onCancelAutoNext: () -> Unit,
     modifier: Modifier = Modifier
@@ -1252,7 +1254,7 @@ private fun PlayerStatusBadges(
                 )
             }
         }
-        if (autoNextCountdown != null) {
+        if (autoNextCountdown != null && nextEp != null) {
             Row(
                 modifier = Modifier
                     .background(Color(0xE614161D), RoundedCornerShape(22.dp))

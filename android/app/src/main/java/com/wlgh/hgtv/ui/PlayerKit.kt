@@ -24,6 +24,11 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.Player
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -60,6 +65,12 @@ fun speedLabel(speed: Float): String = when {
 
 @OptIn(UnstableApi::class)
 internal class EpisodePlayer(context: android.content.Context, private val api: Api, private val id: String) {
+    private val app = context.applicationContext
+    var speed by mutableFloatStateOf(Store.speed(app).takeIf { it in SPEEDS } ?: 1f)
+        private set
+    var foreground by mutableStateOf(false)
+        private set
+    private var resumeOnReturn = false
     private var current = 0
     private var pending: MediaItem? = null
     private var playing: MediaItem? = null
@@ -118,7 +129,43 @@ internal class EpisodePlayer(context: android.content.Context, private val api: 
         }
     }
 
+    fun chooseSpeed(value: Float) {
+        if (value !in SPEEDS || value == speed) return
+        speed = value
+        Store.setSpeed(app, value)
+    }
+
+    fun play() {
+        if (foreground) player.play() else resumeOnReturn = true
+    }
+
+    fun pause() {
+        resumeOnReturn = false
+        player.pause()
+    }
+
+    fun onResume() {
+        foreground = true
+        if (resumeOnReturn) player.play()
+        resumeOnReturn = false
+    }
+
+    fun onPause() {
+        if (!foreground) return
+        foreground = false
+        resumeOnReturn = player.playWhenReady && player.playbackState != Player.STATE_ENDED
+        player.pause()
+        persistProgress()
+    }
+
+    fun persistProgress(flush: Boolean = true) {
+        val ep = player.currentMediaItem?.mediaId?.toIntOrNull() ?: return
+        val position = player.currentPosition
+        if (position > 0L) api.store.updateHistoryPosition(app, id, ep, position, flush)
+    }
+
     fun release() {
+        persistProgress()
         player.release()
         manager?.release()
     }
@@ -128,11 +175,30 @@ internal class EpisodePlayer(context: android.content.Context, private val api: 
 internal fun rememberEpisodePlayer(id: String): EpisodePlayer {
     val context = LocalContext.current
     val api = LocalApi.current
-    val session = remember(api, id) { EpisodePlayer(context, api, id) }
+    val view = LocalView.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val session = remember(api, id, lifecycle, view) { EpisodePlayer(context, api, id) }
     DisposableEffect(session) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> session.onResume()
+                Lifecycle.Event.ON_PAUSE -> session.onPause()
+                else -> Unit
+            }
+        }
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                view.keepScreenOn = isPlaying
+            }
+        }
+        session.player.addListener(listener)
+        lifecycle.addObserver(observer)
         com.wlgh.hgtv.Updates.playing = true
         onDispose {
             com.wlgh.hgtv.Updates.playing = false
+            lifecycle.removeObserver(observer)
+            session.player.removeListener(listener)
+            view.keepScreenOn = false
             session.release()
         }
     }

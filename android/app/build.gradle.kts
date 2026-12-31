@@ -11,8 +11,8 @@ android {
     defaultConfig {
         minSdk = 21
         targetSdk = 35
-        versionCode = providers.gradleProperty("hgtvVersionCode").orNull?.toInt() ?: 13
-        versionName = "2.4.2"
+        versionCode = providers.gradleProperty("hgtvVersionCode").orNull?.toInt() ?: 14
+        versionName = "2.5.0"
     }
 
     buildFeatures {

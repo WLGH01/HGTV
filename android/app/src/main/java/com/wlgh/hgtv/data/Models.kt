@@ -21,7 +21,12 @@ data class Video(
     val collectCount: Long = 0
 )
 
-data class VideoPage(val items: List<Video>, val page: Int, val pages: Int)
+interface FeedPage<T> {
+    val items: List<T>
+    val pages: Int
+}
+
+data class VideoPage(override val items: List<Video>, val page: Int, override val pages: Int) : FeedPage<Video>
 
 data class Topic(val slug: String, val title: String, val cover: String, val count: Int)
 
@@ -38,7 +43,7 @@ data class Post(
     val content: String
 )
 
-data class PostPage(val items: List<Post>, val page: Int, val pages: Int)
+data class PostPage(override val items: List<Post>, val page: Int, override val pages: Int) : FeedPage<Post>
 
 data class PlayInfo(
     val url: String,
